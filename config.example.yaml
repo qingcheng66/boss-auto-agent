@@ -1,0 +1,91 @@
+# ============================================================
+# BOSS 直聘 AI 选岗工作台 - 示例配置模板
+# 首次运行请复制为 config.yaml，或直接启动服务后在网页工作台内编辑保存
+# ============================================================
+
+persona:
+  name: ""
+  age: ""
+  education: "本科"
+  school_major: "计算机科学与技术"
+  work_years: "在校/应届"
+  skills: "Java, Python, SQL, 全栈开发, AI应用开发"
+  internships: ""
+  work_projects: ""
+  target_summary: "寻找软件开发、后端、全栈、数据开发或 AI 应用相关研发岗位"
+
+prompt_screening:
+  user_prompt: |
+    我是计算机相关专业应届/初级开发者（本科），熟悉 Java、Python、全栈 Web 开发以及 AI 大模型应用开发。
+    【我想找的岗位】：
+    - 软件开发、后端（Java/Python/Go）、全栈开发、数据开发/ETL、AI 应用工程师、测试开发等技术研发岗；
+    - 经验要求为：在校/应届、经验不限、1年以内、或 1-3年；
+    【明确拒绝的岗位】：
+    - 纯销售、主播、带货、客服、BD商务、市场投放、培训机构招生/讲师；
+    - 明显要求 3-5 年以上资深架构师/总监岗；
+    - 借招聘之名招转行培训贷的岗位。
+  min_ai_score: 70
+  enable_batch_precheck: true
+  batch_size: 8
+
+hard_filters:
+  job_type: fulltime   # all(不限) | fulltime(只要全职，排除实习) | intern(只要实习)
+  allowed_experience:
+    - 在校/应届
+    - 经验不限
+    - 1年以内
+    - 1-3年
+  allowed_cities: []   # 留空表示不限地区；也可在网页工作台点选或用 AI 自然语言解析
+  city_pool:
+    - 上海
+    - 杭州
+    - 南京
+    - 北京
+    - 深圳
+    - 广州
+    - 苏州
+    - 成都
+    - 武汉
+    - 西安
+
+dedup:
+  enable_history_dedup: true
+  enable_company_cooldown: true
+  company_cooldown_days: 14
+  max_greetings_per_company: 2
+  company_alias_groups:
+    - ["华为", "华为技术有限公司", "上海华为技术有限公司", "外企德科"]
+
+llm:
+  enabled: true
+  strict_free_only: true
+  provider_id: opencode
+  primary_model: deepseek-v4.1-flash-free
+  models:
+    - deepseek-v4.1-flash-free
+    - nemotron-3.5-lightning-free
+    - hy4-flash-free
+    - mimo-v2.6-flash-free
+  timeout_seconds: 18
+  serve_startup_timeout: 20
+
+risk_control:
+  daily_limit: 80
+  hourly_limit: 40
+  session_limit: 50
+  allowed_active_status:
+    - 在线
+    - 刚刚活跃
+    - 今日活跃
+    - 本周活跃
+    - 本月活跃
+  read_jd_delay: [1.8, 3.2]
+  after_greet_delay: [2.8, 5.2]
+  skip_delay: [0.3, 0.7]
+  break_every_n: [18, 25]
+  break_duration_sec: [30, 60]
+  sound_alert_on_captcha: true
+  dry_run: false
+
+database:
+  path: "data/boss_agent.db"

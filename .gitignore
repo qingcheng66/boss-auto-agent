@@ -1,0 +1,22 @@
+# Python & venv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Personal data, SQLite DB, browser profiles & logs (NEVER commit!)
+data/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+
+# Local personal config (contains candidate persona & custom prompt)
+config.yaml
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/
