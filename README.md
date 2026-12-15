@@ -27,9 +27,14 @@
 
 ## 快速开始
 
-### 1. 一键安装环境（自动配齐 Python 虚拟环境 + 依赖 + OpenCode CLI + 默认配置）
+### 环境只需 3 样（全程零 API Key、零费用）
+1. **Python 3.10+**（本地服务与 PDF 解析，一键脚本会自动建 `.venv` 装依赖）
+2. **OpenCode CLI**（提供本地免费大模型 `opencode serve`，一键脚本会自动检测安装）
+3. **浏览器扩展**：Chrome / Edge 安装 **脚本猫（ScriptCat）** 或 **篡改猴（Tampermonkey）**
 
-**macOS / Linux（推荐，终端复制这一行回车即可）**：
+### 1. 一键安装环境（自动完成 Python 依赖 + OpenCode CLI + 默认配置）
+
+**macOS / Linux（终端复制这一行回车即可）**：
 ```bash
 curl -fsSL https://raw.githubusercontent.com/qingcheng66/boss-auto-agent/main/install.sh | bash
 ```
@@ -38,6 +43,14 @@ curl -fsSL https://raw.githubusercontent.com/qingcheng66/boss-auto-agent/main/in
 ```powershell
 irm https://raw.githubusercontent.com/qingcheng66/boss-auto-agent/main/install.ps1 | iex
 ```
+
+> 🌐 **国内网络环境说明**：
+> * `install.sh` 已内置 **清华 PyPI 源** 与 **npm 淘宝镜像（`registry.npmmirror.com`）** 自动兜底；
+> * 若官方源安装 OpenCode 较慢，可直接在终端用国内 npm 镜像安装：
+>   ```bash
+>   npm install -g opencode-ai --registry=https://registry.npmmirror.com
+>   ```
+> * **运行时注意**：`opencode` 免费模型服务端位于海外，国内部分网络直连可能不稳定，建议开启稳定代理（本项目已自动让 `127.0.0.1` 本地通信绕过代理，不会与系统代理冲突）。
 
 <details>
 <summary>或手动分步安装（点击展开）</summary>

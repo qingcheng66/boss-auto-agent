@@ -43,27 +43,34 @@ echo "  ✓ 使用 $($PYTHON_BIN --version)"
 if [[ ! -d ".venv" ]]; then
   "$PYTHON_BIN" -m venv .venv
 fi
-.venv/bin/pip install --upgrade pip -q
-.venv/bin/pip install -r requirements.txt -q
+.venv/bin/pip install --upgrade pip -q || .venv/bin/pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple -q
+.venv/bin/pip install -r requirements.txt -q || .venv/bin/pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple -q
 echo "  ✓ Python 依赖安装完成"
 
-# 3. 检查并自动安装 OpenCode CLI（用于本地免费大模型）
+# 3. 检查并自动安装 OpenCode CLI（用于本地免费大模型，支持国内 npm 镜像兜底）
 echo ""
 echo "[2/3] 正在检查 OpenCode CLI（提供本地免费模型）..."
 if command -v opencode >/dev/null 2>&1; then
   echo "  ✓ 已安装 OpenCode: $(opencode --version 2>&1 | head -n 1)"
 else
   echo "  ⏳ 未检测到 opencode，正在自动安装..."
+  INSTALLED_OC=0
   if [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
-    brew install anomalyco/tap/opencode || curl -fsSL https://opencode.ai/install | bash
-  else
-    curl -fsSL https://opencode.ai/install | bash
+    brew install anomalyco/tap/opencode && INSTALLED_OC=1 || true
+  fi
+  if [[ "$INSTALLED_OC" -eq 0 ]]; then
+    curl -fsSL --connect-timeout 8 https://opencode.ai/install | bash && INSTALLED_OC=1 || true
+  fi
+  if [[ "$INSTALLED_OC" -eq 0 ]] && command -v npm >/dev/null 2>&1; then
+    echo "  🌐 官方源较慢，正在切换国内 npmmirror 镜像安装 opencode-ai..."
+    npm install -g opencode-ai --registry=https://registry.npmmirror.com && INSTALLED_OC=1 || true
   fi
   export PATH="$HOME/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
   if command -v opencode >/dev/null 2>&1; then
     echo "  ✓ OpenCode 安装成功: $(opencode --version 2>&1 | head -n 1)"
   else
-    echo "  ⚠️  OpenCode 已安装但尚未加载到当前 PATH，请重开终端后执行 opencode --version 验证。"
+    echo "  ⚠️  未能自动安装 OpenCode，请手动运行（国内推荐 npm 镜像）："
+    echo "     npm install -g opencode-ai --registry=https://registry.npmmirror.com"
   fi
 fi
 
