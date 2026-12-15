@@ -1504,6 +1504,12 @@
     }
   }
 
+  function decodeBossSalary(str) {
+    if (!str) return "";
+    // BOSS 直聘薪资字体私有区字符 U+E031~U+E03A 对应数字 0~9
+    return str.replace(/[\uE031-\uE03A]/g, (ch) => String(ch.charCodeAt(0) - 0xE031));
+  }
+
   function extractCard(card) {
     const pick = (sels) => {
       for (const s of sels) {
@@ -1520,7 +1526,7 @@
     const imgAlt = card.querySelector(".job-tag-icon")?.getAttribute("alt") || "";
     return {
       job_name: pick([".job-name", ".job-title"]),
-      salary: pick([".salary", ".job-salary"]),
+      salary: decodeBossSalary(pick([".salary", ".job-salary"])),
       company_name: pick([".company-name", ".boss-name"]),
       location: pick([".job-area", ".company-location", ".job-address-desc"]),
       experience: exp,
@@ -1549,13 +1555,31 @@
     };
   }
 
+  function setLiveStatus(text) {
+    if (!rootEl) return;
+    const sub = rootEl.querySelector("#bl2-model-sub");
+    if (sub) sub.textContent = text;
+  }
+
   function scrollJobList() {
-    const box = document.querySelector(".rec-job-list, .search-job-result, .job-list-container");
-    if (box && box.scrollHeight > box.clientHeight) {
-      box.scrollBy({ top: 760, behavior: "smooth" });
-    } else {
-      window.scrollBy({ top: 760, behavior: "smooth" });
+    const cards = document.querySelectorAll("li.job-card-box");
+    const lastCard = cards.length ? cards[cards.length - 1] : null;
+    if (lastCard) {
+      // 1. 直接将最后一张卡片滚入视口底部，强制触发 BOSS 的懒加载监听
+      lastCard.scrollIntoView({ behavior: "smooth", block: "end" });
+      // 2. 向上寻找真正可滚动的父容器并向下滚动
+      let p = lastCard.parentElement;
+      while (p && p !== document.body) {
+        const st = window.getComputedStyle(p);
+        if (/(auto|scroll)/.test(st.overflowY) && p.scrollHeight > p.clientHeight + 20) {
+          p.scrollBy({ top: 900, behavior: "smooth" });
+          break;
+        }
+        p = p.parentElement;
+      }
     }
+    // 3. 兜底：若页面本身是 window 滚动，同步滚 window
+    window.scrollBy({ top: 900, behavior: "smooth" });
   }
 
   async function stopPipeline(reason, autoShutdown = false) {
@@ -1614,18 +1638,19 @@
 
       if (!freshItems.length) {
         emptyScrolls++;
-        if (emptyScrolls >= 4) {
-          await stopPipeline("当前搜索列表已到底部，无更多新职位", false);
+        if (emptyScrolls >= 5) {
+          await stopPipeline("当前搜索列表已到底部，无更多新职位（可换个关键词或城市继续）", false);
           return;
         }
+        setLiveStatus(`📜 正在向下滚动加载更多职位（第 ${emptyScrolls}/5 次）...`);
         scrollJobList();
-        await sleep(randRange(1400, 2300));
+        await sleep(randRange(1800, 2800));
         continue;
       }
       emptyScrolls = 0;
 
       const curSettings = serverInfo?.settings || {};
-      const batchSize = Math.max(4, parseInt(curSettings.batch_size || 10, 10));
+      const batchSize = Math.max(4, parseInt(curSettings.batch_size || 8, 10));
 
       // 按 batchSize 切片执行【第一级：批量卡片预筛（零 DOM 点击！）】
       for (let offset = 0; offset < freshItems.length; offset += batchSize) {
@@ -1633,6 +1658,7 @@
         const slice = freshItems.slice(offset, offset + batchSize);
         scannedCount += slice.length;
         updateMetricsUI(serverInfo);
+        setLiveStatus(`⏳ 正在批量 AI 预筛本批 ${slice.length} 张岗位卡片...`);
 
         let preRes;
         try {
@@ -1729,6 +1755,7 @@
           }
 
           let evalRes;
+          setLiveStatus(`🎯 正在 AI 终审完整 JD：${cand.info.company_name} · ${cand.info.job_name}`);
           try {
             evalRes = await apiRequest("POST", "/api/evaluate", {
               ...cand.info,
