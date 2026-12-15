@@ -27,22 +27,31 @@
 
 ## 快速开始
 
-### 前置依赖
-* Python 3.10+
-* 已安装 [OpenCode CLI](https://opencode.ai)（用于本地免费模型 `opencode serve`）
-* Chrome / Edge 浏览器 + **脚本猫（ScriptCat）** 或 **篡改猴（Tampermonkey）** 扩展
+### 1. 一键安装环境（自动配齐 Python 虚拟环境 + 依赖 + OpenCode CLI + 默认配置）
 
-### 1. 安装依赖与初始化配置
+**macOS / Linux（推荐，终端复制这一行回车即可）**：
+```bash
+curl -fsSL https://raw.githubusercontent.com/qingcheng66/boss-auto-agent/main/install.sh | bash
+```
+
+**Windows (PowerShell)**：
+```powershell
+irm https://raw.githubusercontent.com/qingcheng66/boss-auto-agent/main/install.ps1 | iex
+```
+
+<details>
+<summary>或手动分步安装（点击展开）</summary>
 
 ```bash
 git clone https://github.com/qingcheng66/boss-auto-agent.git
 cd boss-auto-agent
-
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-
 cp config.example.yaml config.yaml
+# 安装 OpenCode CLI（提供本地免费大模型）
+curl -fsSL https://opencode.ai/install | bash
 ```
+</details>
 
 ### 2. 导入浏览器脚本（仅首次）
 1. 打开浏览器扩展 **脚本猫 / Tampermonkey** → 新建脚本；
