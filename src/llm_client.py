@@ -16,14 +16,14 @@ from urllib.parse import urlparse
 import httpx
 
 
-# OpenCode Go 套餐推荐极速模型列表（按实测延迟从快到慢排序）
+# OpenCode Go 套餐推荐高性价比模型列表（按价格低+速度快综合排序）
 OPENCODE_GO_MODELS: list[str] = [
-    "minimax-m3.1-flash",
     "claude-haiku-5-5",
+    "minimax-m3.1-flash",
     "qwen3.8-flash",
-    "deepseek-v4.1-flash-fast",
     "glm-5.3-flash",
-    "gemini-4-argon",
+    "deepseek-v4.1-flash",
+    "hy4-flash",
 ]
 
 
