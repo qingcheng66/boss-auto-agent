@@ -374,13 +374,33 @@ class FreeOpenCodeClient:
                 if self._json_mode_supported:
                     body["response_format"] = {"type": "json_object"}
 
-                resp = self._client.post(endpoint, headers=headers, json=body)
-                if resp.status_code == 400 and self._json_mode_supported:
-                    # Some OpenAI-compatible gateways or older models reject response_format
-                    self._json_mode_supported = False
-                    body.pop("response_format", None)
+                resp: httpx.Response | None = None
+                backoff_schedule = (2.5, 5.0, 8.0)
+                for attempt in range(len(backoff_schedule) + 1):
                     resp = self._client.post(endpoint, headers=headers, json=body)
+                    if resp.status_code == 400 and self._json_mode_supported:
+                        # Some OpenAI-compatible gateways or older models reject response_format
+                        self._json_mode_supported = False
+                        body.pop("response_format", None)
+                        resp = self._client.post(endpoint, headers=headers, json=body)
+                    if resp.status_code == 429 and attempt < len(backoff_schedule):
+                        retry_hdr = (resp.headers.get("Retry-After") or "").strip()
+                        try:
+                            wait_s = min(15.0, max(1.0, float(retry_hdr))) if retry_hdr else backoff_schedule[attempt]
+                        except ValueError:
+                            wait_s = backoff_schedule[attempt]
+                        print(
+                            f"  ⏳ [API 限流 429] {model_id} 触发频控，{wait_s:.1f}s 后自动重试 "
+                            f"({attempt + 1}/{len(backoff_schedule)})..."
+                        )
+                        time.sleep(wait_s)
+                        continue
+                    if resp.status_code in (502, 503, 504) and attempt == 0:
+                        time.sleep(1.5)
+                        continue
+                    break
 
+                assert resp is not None
                 if resp.status_code >= 400:
                     err_snippet = resp.text[:240].replace("\n", " ")
                     raise RuntimeError(f"HTTP {resp.status_code}: {err_snippet}")
