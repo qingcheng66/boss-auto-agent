@@ -742,12 +742,17 @@
     selectedCities = new Set(allowedC);
     refreshHardFilterUI();
 
-    // 免费模型下拉框回填
+    // 模型下拉框回填（兼容直连 API 与 OpenCode 免费模式）
     if (modelSel) {
+      const isApi = settings.llm_mode === "api";
+      const prefix = isApi ? "⚡" : "🆓";
       const avail = settings.available_models || ["deepseek-v4.1-flash-free", "nemotron-3.5-lightning-free", "hy4-flash-free"];
       const primary = settings.primary_model || avail[0];
+      modelSel.title = isApi
+        ? `实时切换当前 API 平台模型（${settings.llm_provider_label || "直连 API"}）`
+        : "实时切换 OpenCode 免费模型（绝不消耗付费套餐）";
       modelSel.innerHTML = avail
-        .map((m) => `<option value="${m}" ${m === primary ? "selected" : ""}>🆓 ${m}</option>`)
+        .map((m) => `<option value="${m}" ${m === primary ? "selected" : ""}>${prefix} ${m}</option>`)
         .join("");
     }
 
@@ -956,9 +961,13 @@
 
     const sub = rootEl.querySelector("#bl2-model-sub");
     if (sub) {
-      sub.textContent = info.llm_enabled
-        ? `极速免费大模型驱动 (${(info.models || [])[0] || "free"}) · 零套餐消耗`
-        : "未启用 AI（仅历史去重模式）";
+      if (!info.llm_enabled) {
+        sub.textContent = "未启用 AI（仅历史去重模式）";
+      } else if (info.llm_mode === "api") {
+        sub.textContent = `${info.llm_provider_label || "直连 API"} · ${(info.models || [])[0] || ""}`;
+      } else {
+        sub.textContent = `本地 Agent 免费模型 (${(info.models || [])[0] || "free"}) · 零套餐消耗`;
+      }
     }
     if (pillEl) {
       pillEl.querySelector("#bl2-pill-text").textContent =
@@ -1041,7 +1050,7 @@
           <div class="bl2-logo">AI</div>
           <div>
             <div class="bl2-brand-title">BOSS 智能选岗工作台 <span style="font-size:11px;color:#008f8e;font-weight:600;">v2.0</span></div>
-            <div id="bl2-model-sub" class="bl2-brand-sub">正在连接本地免费模型...</div>
+            <div id="bl2-model-sub" class="bl2-brand-sub">正在连接本地 AI 选岗服务...</div>
           </div>
         </div>
         <div class="bl2-top-actions">

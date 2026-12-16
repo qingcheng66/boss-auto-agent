@@ -7,10 +7,9 @@ PYTHON="$PROJECT_DIR/.venv/bin/python"
 
 clear
 echo "============================================================"
-echo "     🚀 BOSS 免费 AI 选岗服务（双击即启 · 零 Go 套餐消耗）"
+echo "     🚀 BOSS AI 选岗服务（支持直连大模型 API / 本地免费 Agent）"
 echo "============================================================"
 "$PYTHON" main.py stats
-echo ""
 "$PYTHON" main.py serve
 
 echo ""

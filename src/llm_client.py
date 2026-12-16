@@ -10,8 +10,88 @@ import subprocess
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+
+
+# 主流大模型 OpenAI 兼容 API 预设
+API_PRESETS: dict[str, dict[str, Any]] = {
+    "deepseek": {
+        "name": "DeepSeek 官方",
+        "base_url": "https://api.deepseek.com/v1",
+        "models": ["deepseek-chat", "deepseek-reasoner"],
+        "requires_key": True,
+        "hint": "性价比极高，筛 100 个岗位仅几分钱",
+    },
+    "siliconflow": {
+        "name": "硅基流动 SiliconFlow",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "models": [
+            "Qwen/Qwen2.5-7B-Instruct",
+            "deepseek-ai/DeepSeek-V3",
+            "THUDM/glm-4-9b-chat",
+        ],
+        "requires_key": True,
+        "hint": "国内直连极速，7B/9B 模型常有免费额度",
+    },
+    "zhipu": {
+        "name": "智谱 BigModel (GLM)",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "models": ["glm-4-flash", "glm-4-air", "glm-4-plus"],
+        "requires_key": True,
+        "hint": "glm-4-flash 免费高速，国内直连",
+    },
+    "dashscope": {
+        "name": "阿里通义千问 (百炼)",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "models": ["qwen-turbo", "qwen-plus", "qwen-max"],
+        "requires_key": True,
+        "hint": "qwen-turbo 响应极快，新用户有百万级免费额度",
+    },
+    "moonshot": {
+        "name": "Kimi (Moonshot)",
+        "base_url": "https://api.moonshot.cn/v1",
+        "models": ["moonshot-v1-8k", "kimi-k2-0711-preview"],
+        "requires_key": True,
+        "hint": "中文理解优秀",
+    },
+    "ark": {
+        "name": "火山引擎豆包 (Ark)",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "models": ["doubao-1-5-lite-32k-250115", "doubao-1-5-pro-32k-250115"],
+        "requires_key": True,
+        "hint": "支持填模型名或推理接入点 ID (ep-xxx)",
+    },
+    "gemini": {
+        "name": "Google Gemini (OpenAI 兼容)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "models": ["gemini-2.5-flash", "gemini-2.0-flash"],
+        "requires_key": True,
+        "hint": "Google AI Studio 免费额度充足（需可访问外网）",
+    },
+    "openai": {
+        "name": "OpenAI 官方",
+        "base_url": "https://api.openai.com/v1",
+        "models": ["gpt-4o-mini", "gpt-4.1-mini"],
+        "requires_key": True,
+        "hint": "标准 OpenAI 接口",
+    },
+    "ollama": {
+        "name": "本地 Ollama（免 Key）",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "models": ["qwen2.5:7b", "deepseek-r1:8b"],
+        "requires_key": False,
+        "hint": "纯本地离线运行，无需 API Key",
+    },
+    "custom": {
+        "name": "自定义 OpenAI 兼容接口 / 中转站",
+        "base_url": "",
+        "models": [],
+        "requires_key": True,
+        "hint": "任意兼容 /v1/chat/completions 的 API",
+    },
+}
 
 
 @dataclass
@@ -31,8 +111,18 @@ def _find_free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _is_local_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+    except Exception:
+        return False
+
+
 def _extract_json_object(text: str) -> dict[str, Any]:
     text = text.strip()
+    # Strip <think>...</think> blocks from reasoning models if present
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     # Strip markdown fences if present
     fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
     if fenced:
@@ -47,24 +137,57 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 
 class FreeOpenCodeClient:
     """
-    Managed local `opencode serve --pure` client.
-    - Spawns a temporary local OpenCode server on startup and terminates it cleanly on exit.
-    - Enforces `provider_id == "opencode"` and `*-free` models so it NEVER consumes paid `opencode-go` quota.
+    Unified LLM client supporting two modes:
+    1. `mode == "opencode"`: Managed local `opencode serve --pure` using strict free models (`*-free`, cost==0).
+    2. `mode == "api"`: Direct OpenAI-compatible HTTP API (DeepSeek, SiliconFlow, Zhipu, DashScope, Gemini, Ollama, custom).
     """
 
     def __init__(self, llm_cfg: dict[str, Any]) -> None:
         self.enabled: bool = bool(llm_cfg.get("enabled", True))
+        self.mode: str = str(llm_cfg.get("mode") or "opencode").strip().lower()
+        if self.mode not in ("opencode", "api"):
+            self.mode = "opencode"
+
         self.strict_free_only: bool = bool(llm_cfg.get("strict_free_only", True))
         self.provider_id: str = str(llm_cfg.get("provider_id", "opencode"))
-        self.models: list[str] = list(llm_cfg.get("models", ["deepseek-v4.1-flash-free"]))
-        primary = str(llm_cfg.get("primary_model") or "").strip()
-        if primary and primary in self.models:
-            self.models = [primary] + [m for m in self.models if m != primary]
         self.min_ai_score: int = int(llm_cfg.get("min_ai_score", 70))
         self.timeout_seconds: float = float(llm_cfg.get("timeout_seconds", 35))
         self.startup_timeout: float = float(llm_cfg.get("serve_startup_timeout", 20))
 
-        self._validate_free_guardrail()
+        # Direct API config
+        api_cfg = llm_cfg.get("api") or {}
+        self.api_preset: str = str(api_cfg.get("preset") or "deepseek").strip()
+        preset_meta = API_PRESETS.get(self.api_preset, API_PRESETS["custom"])
+        self.api_provider_name: str = str(api_cfg.get("provider_name") or preset_meta["name"]).strip()
+        self.api_base_url: str = str(api_cfg.get("base_url") or preset_meta["base_url"]).strip().rstrip("/")
+        self.api_key: str = str(api_cfg.get("api_key") or "").strip()
+        self.api_models: list[str] = [
+            str(m).strip() for m in (api_cfg.get("models") or preset_meta.get("models") or []) if str(m).strip()
+        ]
+        api_primary = str(api_cfg.get("model") or "").strip()
+        if api_primary:
+            self.api_models = [api_primary] + [m for m in self.api_models if m != api_primary]
+        if not self.api_models and api_primary:
+            self.api_models = [api_primary]
+
+        # OpenCode free models config
+        self.opencode_models: list[str] = list(llm_cfg.get("models", ["deepseek-v4.1-flash-free"]))
+        oc_primary = str(llm_cfg.get("primary_model") or "").strip()
+        if oc_primary and oc_primary in self.opencode_models:
+            self.opencode_models = [oc_primary] + [m for m in self.opencode_models if m != oc_primary]
+
+        # Active model list exposed to server/UI
+        if self.mode == "api":
+            if not self.api_base_url:
+                raise ValueError("直连 API 模式下必须配置 api.base_url")
+            if not self.api_models:
+                raise ValueError("直连 API 模式下必须配置 api.model")
+            self.models: list[str] = list(self.api_models)
+            self.provider_label: str = f"直连 API · {self.api_provider_name}"
+        else:
+            self.models = list(self.opencode_models)
+            self.provider_label = "本地 Agent · OpenCode 免费模型"
+            self._validate_free_guardrail()
 
         self._port: int | None = None
         self._proc: subprocess.Popen[bytes] | None = None
@@ -72,13 +195,19 @@ class FreeOpenCodeClient:
         self._base_url: str = ""
         self._session_id: str | None = None
         self._session_turn_count: int = 0
+        self._json_mode_supported: bool = True
 
     def set_primary_model(self, model_id: str) -> list[str]:
         m = model_id.strip()
-        if self.strict_free_only and not m.endswith("-free"):
-            raise ValueError(f"仅允许切换免费模型（必须以 -free 结尾），拒绝: {m}")
-        self.models = [m] + [x for x in self.models if x != m]
-        self._session_id = None
+        if self.mode == "opencode":
+            if self.strict_free_only and not m.endswith("-free"):
+                raise ValueError(f"OpenCode 免费模式下仅允许切换 *-free 模型，拒绝: {m}")
+            self.opencode_models = [m] + [x for x in self.opencode_models if x != m]
+            self.models = list(self.opencode_models)
+            self._session_id = None
+        else:
+            self.api_models = [m] + [x for x in self.api_models if x != m]
+            self.models = list(self.api_models)
         return self.models
 
     def _validate_free_guardrail(self) -> None:
@@ -96,7 +225,23 @@ class FreeOpenCodeClient:
                 )
 
     def start(self) -> None:
-        if not self.enabled or self._proc is not None:
+        if not self.enabled:
+            return
+
+        if self.mode == "api":
+            if self._client is not None:
+                return
+            # Local Ollama bypasses SOCKS proxy; remote APIs respect system proxy if socksio is available
+            use_env = not _is_local_url(self.api_base_url)
+            try:
+                self._client = httpx.Client(trust_env=use_env, timeout=self.timeout_seconds)
+            except ImportError:
+                # Fallback if system has SOCKS proxy configured without socksio installed
+                self._client = httpx.Client(trust_env=False, timeout=self.timeout_seconds)
+            return
+
+        # OpenCode managed subprocess mode
+        if self._proc is not None:
             return
         self._port = _find_free_port()
         self._base_url = f"http://127.0.0.1:{self._port}"
@@ -168,7 +313,59 @@ class FreeOpenCodeClient:
             self._session_turn_count = 0
         return self._session_id
 
-    def _call_free_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
+    def _call_openai_compat_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
+        assert self._client is not None, "请先调用 start() 或使用 with 上下文"
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        endpoint = self.api_base_url
+        if not endpoint.endswith("/chat/completions"):
+            endpoint = f"{endpoint}/chat/completions"
+
+        last_err: Exception | None = None
+        for model_id in self.models:
+            t0 = time.time()
+            try:
+                body: dict[str, Any] = {
+                    "model": model_id,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "你是精准的求职辅助助手。请严格只输出合法的 JSON 对象，不要包含额外解释。",
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": 0.1,
+                }
+                if self._json_mode_supported:
+                    body["response_format"] = {"type": "json_object"}
+
+                resp = self._client.post(endpoint, headers=headers, json=body)
+                if resp.status_code == 400 and self._json_mode_supported:
+                    # Some OpenAI-compatible gateways or older models reject response_format
+                    self._json_mode_supported = False
+                    body.pop("response_format", None)
+                    resp = self._client.post(endpoint, headers=headers, json=body)
+
+                if resp.status_code >= 400:
+                    err_snippet = resp.text[:240].replace("\n", " ")
+                    raise RuntimeError(f"HTTP {resp.status_code}: {err_snippet}")
+
+                data = resp.json()
+                choices = data.get("choices") or []
+                if not choices:
+                    raise ValueError(f"API 返回缺少 choices: {str(data)[:200]}")
+                msg = choices[0].get("message") or {}
+                raw = str(msg.get("content") or "").strip()
+                parsed = _extract_json_object(raw)
+                return parsed, f"{self.api_preset}/{model_id}", round(time.time() - t0, 2)
+            except Exception as e:
+                last_err = e
+                continue
+        raise RuntimeError(f"直连 API 调用失败: {last_err}")
+
+    def _call_opencode_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
         assert self._client is not None, "请先调用 start() 或使用 with 上下文"
         last_err: Exception | None = None
         for model_id in self.models:
@@ -199,15 +396,29 @@ class FreeOpenCodeClient:
                 continue
         raise RuntimeError(f"所有免费模型调用失败: {last_err}")
 
+    def _call_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
+        if self.mode == "api":
+            return self._call_openai_compat_json(prompt)
+        return self._call_opencode_json(prompt)
+
+    def ping(self) -> tuple[bool, str, float]:
+        """Quick 1-shot connectivity check used by CLI wizard and test-ai."""
+        try:
+            parsed, model_used, elapsed = self._call_json('请只返回 JSON：{"ok": true}')
+            if isinstance(parsed, dict):
+                return True, model_used, elapsed
+            return False, "返回非 JSON 对象", elapsed
+        except Exception as e:
+            return False, str(e), 0.0
+
     def batch_precheck_cards(
         self,
         user_prompt: str,
         cards: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """
-        Batch-screen 8~15 visible job cards in ONE single LLM call (~2s).
+        Batch-screen 8~15 visible job cards in ONE single LLM call.
         Eliminates obviously mismatched cards without clicking DOM (faster + safer).
-        Returns {"decisions": {idx_str: {"keep": bool, "reason": str}}, "model_used": str, "elapsed_sec": float}.
         """
         if not self.enabled or not cards:
             return {
@@ -236,7 +447,7 @@ class FreeOpenCodeClient:
         )
 
         try:
-            parsed, model_used, elapsed = self._call_free_json(prompt)
+            parsed, model_used, elapsed = self._call_json(prompt)
             decisions: dict[str, dict[str, Any]] = {}
             for item in parsed.get("items", []):
                 idx_s = str(item.get("i"))
@@ -252,7 +463,7 @@ class FreeOpenCodeClient:
             return {"decisions": decisions, "model_used": model_used, "elapsed_sec": elapsed}
         except Exception as e:
             return {
-                "decisions": {str(i): {"keep": True, "reason": f"预筛降级放行"} for i in range(len(cards))},
+                "decisions": {str(i): {"keep": True, "reason": "预筛降级放行"} for i in range(len(cards))},
                 "model_used": "fallback",
                 "elapsed_sec": 0.0,
                 "error": str(e),
@@ -263,7 +474,7 @@ class FreeOpenCodeClient:
             return JobScoreResult(
                 passed=False,
                 score=0,
-                reason="AI 未启用，为防止盲目乱投已自动拦截（请用菜单 [1] 启动 AI 服务）",
+                reason="AI 未启用，为防止盲目乱投已自动拦截",
                 model_used="disabled",
                 elapsed_sec=0.0,
             )
@@ -287,7 +498,7 @@ class FreeOpenCodeClient:
         )
 
         try:
-            parsed, model_used, elapsed = self._call_free_json(prompt)
+            parsed, model_used, elapsed = self._call_json(prompt)
             score = max(0, min(100, int(parsed.get("score", 0))))
             passed = bool(parsed.get("pass", False)) and score >= threshold
             reason = str(parsed.get("reason", ""))[:80]
@@ -306,7 +517,7 @@ class FreeOpenCodeClient:
             return JobScoreResult(
                 passed=False,
                 score=0,
-                reason=f"免费模型调用异常，保守跳过: {e}",
+                reason=f"模型调用异常，保守跳过: {e}",
                 model_used="fallback_error",
                 elapsed_sec=0.0,
             )
@@ -324,7 +535,7 @@ class FreeOpenCodeClient:
             "3. 去掉“市”字（如返回“杭州”而非“杭州市”）；若用户明确提到具体区（如“杭州滨江区”），可直接返回“滨江”或“杭州·滨江”；严格遵守用户的“排除/不要”条件。\n\n"
             f"用户输入：{raw_text}"
         )
-        parsed, model_used, elapsed = self._call_free_json(prompt)
+        parsed, model_used, elapsed = self._call_json(prompt)
         regions = []
         seen = set()
         for item in parsed.get("regions", []):
@@ -360,7 +571,7 @@ class FreeOpenCodeClient:
             "}\n\n"
             f"【候选人原文】\n{text[:4500]}"
         )
-        parsed, model_used, elapsed = self._call_free_json(prompt)
+        parsed, model_used, elapsed = self._call_json(prompt)
         keys = (
             "name", "age", "education", "school_major", "work_years",
             "skills", "internships", "work_projects", "target_summary",
@@ -369,7 +580,7 @@ class FreeOpenCodeClient:
         return {"persona": persona, "model_used": model_used, "elapsed_sec": elapsed}
 
     def batch_classify_jobs(self, jobs: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
-        """Fast batch classifier for backfilling historical jobs (20~25 jobs per call)."""
+        """Fast batch classifier for backfilling historical jobs (15~25 jobs per call)."""
         if not self.enabled or not jobs:
             return {}
         lines = [f"[{i}] {j.get('company_name','')} - {j.get('job_name','')}" for i, j in enumerate(jobs)]
@@ -381,7 +592,7 @@ class FreeOpenCodeClient:
             "{\"items\":[{\"i\":0,\"cat\":\"后端开发\",\"sub\":\"Java后端\"}]}\n\n"
             + "\n".join(lines)
         )
-        parsed, _, _ = self._call_free_json(prompt)
+        parsed, _, _ = self._call_json(prompt)
         out: dict[str, tuple[str, str]] = {}
         for item in parsed.get("items", []):
             idx = item.get("i")

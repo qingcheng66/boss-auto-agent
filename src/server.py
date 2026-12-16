@@ -125,7 +125,9 @@ class LocalAgentState:
                     ["上海", "杭州", "南京", "北京", "深圳", "广州", "苏州", "成都", "武汉", "西安"],
                 )
             ),
-            # 模型切换
+            # 模型与引擎信息
+            "llm_mode": self.llm.mode,
+            "llm_provider_label": self.llm.provider_label,
             "primary_model": self.llm.models[0] if self.llm.models else str(llm_cfg.get("primary_model", "deepseek-v4.1-flash-free")),
             "available_models": list(self.llm.models),
             # 去重与冷却
@@ -195,11 +197,16 @@ class LocalAgentState:
         if "city_pool" in patch and isinstance(patch["city_pool"], list):
             hf["city_pool"] = [str(x).strip() for x in patch["city_pool"] if str(x).strip()]
 
-        # 模型实时热切换（仅免费模型）
+        # 模型实时热切换（兼容直连 API 与 OpenCode 免费模式）
         if "primary_model" in patch and patch["primary_model"]:
             new_models = self.llm.set_primary_model(str(patch["primary_model"]))
-            llm_cfg["primary_model"] = new_models[0]
-            llm_cfg["models"] = new_models
+            if self.llm.mode == "api":
+                api_cfg = llm_cfg.setdefault("api", {})
+                api_cfg["model"] = new_models[0]
+                api_cfg["models"] = new_models
+            else:
+                llm_cfg["primary_model"] = new_models[0]
+                llm_cfg["models"] = new_models
 
         if "enable_history_dedup" in patch:
             dd["enable_history_dedup"] = bool(patch["enable_history_dedup"])
@@ -307,7 +314,14 @@ def run_local_server(
         risk_guard = RiskGuard(cfg["risk_control"], db)
 
         if cfg["llm"]["enabled"]:
-            print("🚀 正在启动临时 opencode serve（极速免费模型，零 Go 套餐消耗）...")
+            if str(cfg["llm"].get("mode") or "opencode").lower() == "api":
+                api_cfg = cfg["llm"].get("api") or {}
+                print(
+                    f"🚀 正在启动直连大模型 API 模式：{api_cfg.get('provider_name') or api_cfg.get('preset')} "
+                    f"/ {api_cfg.get('model')}（无需启动 OpenCode 子进程）..."
+                )
+            else:
+                print("🚀 正在启动临时 opencode serve（极速免费模型，零 Go 套餐消耗）...")
 
         with FreeOpenCodeClient(cfg["llm"]) as llm:
             state = LocalAgentState(cfg, cfg_file, db, llm, risk_guard)
@@ -350,6 +364,8 @@ def run_local_server(
                                     "ok": True,
                                     "version": "2.0",
                                     "llm_enabled": state.llm.enabled,
+                                    "llm_mode": state.llm.mode,
+                                    "llm_provider_label": state.llm.provider_label,
                                     "models": state.llm.models,
                                     "stats": st,
                                     "settings": settings,
@@ -752,7 +768,7 @@ def run_local_server(
             finally:
                 server.server_close()
 
-        if cfg["llm"]["enabled"]:
+        if cfg["llm"]["enabled"] and str(cfg["llm"].get("mode") or "opencode").lower() != "api":
             print("🧹 临时 opencode serve 子进程已自动回收，后台零残留。")
     finally:
         db.close()

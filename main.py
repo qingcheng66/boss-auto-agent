@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from src.boss_runner import BossAutoRunner
 from src.db import Database
 from src.filter_engine import FilterEngine
 from src.import_history import import_scriptcat_records
-from src.llm_client import FreeOpenCodeClient
+from src.llm_client import API_PRESETS, FreeOpenCodeClient
 from src.risk_guard import RiskGuard
 from src.server import run_local_server
 
@@ -26,6 +27,181 @@ def load_config(config_path: Path) -> dict[str, Any]:
             print(f"ℹ️  未找到 {config_path.name}，已自动从 config.example.yaml 初始化默认配置。")
     with config_path.open("r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def save_config(cfg: dict[str, Any], config_path: Path) -> None:
+    with config_path.open("w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+
+
+def _mask_key(key: str) -> str:
+    k = (key or "").strip()
+    if not k:
+        return "(未设置)"
+    if len(k) <= 10:
+        return k[:2] + "****" + k[-2:]
+    return k[:4] + "****" + k[-4:]
+
+
+def _describe_current_llm(cfg: dict[str, Any]) -> str:
+    llm_cfg = cfg.get("llm", {})
+    mode = str(llm_cfg.get("mode") or "opencode").strip().lower()
+    if mode == "api":
+        api_cfg = llm_cfg.get("api") or {}
+        preset = str(api_cfg.get("preset") or "custom")
+        pname = str(api_cfg.get("provider_name") or API_PRESETS.get(preset, {}).get("name") or preset)
+        model = str(api_cfg.get("model") or "")
+        return f"直连 API · {pname} / {model}"
+    model = str(llm_cfg.get("primary_model") or (llm_cfg.get("models") or ["deepseek-v4.1-flash-free"])[0])
+    return f"本地 Agent (OpenCode 免费) · {model}"
+
+
+def _configure_api_interactive(cfg: dict[str, Any], config_path: Path) -> None:
+    llm_cfg = cfg.setdefault("llm", {})
+    prev_api = dict(llm_cfg.get("api") or {})
+    preset_keys = list(API_PRESETS.keys())
+
+    while True:
+        print("\n📡 请选择大模型 API 平台：")
+        for idx, pk in enumerate(preset_keys, 1):
+            meta = API_PRESETS[pk]
+            mark = " (上次使用)" if prev_api.get("preset") == pk else ""
+            print(f"  [{idx:2d}] {meta['name']}{mark}  — {meta['hint']}")
+
+        default_idx = 1
+        if prev_api.get("preset") in preset_keys:
+            default_idx = preset_keys.index(prev_api["preset"]) + 1
+
+        raw_pick = input(f"\n请输入平台编号 [默认 {default_idx}]: ").strip()
+        if not raw_pick:
+            pick_idx = default_idx
+        elif raw_pick.isdigit() and 1 <= int(raw_pick) <= len(preset_keys):
+            pick_idx = int(raw_pick)
+        else:
+            print("⚠️  输入无效，请输入列表中的数字编号。")
+            continue
+
+        preset_key = preset_keys[pick_idx - 1]
+        meta = API_PRESETS[preset_key]
+        same_preset = prev_api.get("preset") == preset_key
+
+        # 1. Base URL
+        if preset_key == "custom":
+            prev_url = str(prev_api.get("base_url") or "") if same_preset else ""
+            prompt_url = f"请输入 Base URL（如 https://xxx.com/v1）"
+            if prev_url:
+                prompt_url += f" [回车沿用 {prev_url}]"
+            base_url = input(prompt_url + ": ").strip() or prev_url
+            if not base_url:
+                print("⚠️  Base URL 不能为空，请重新选择。")
+                continue
+            provider_name = input(
+                f"给该接口起个名字 [默认 {(prev_api.get('provider_name') if same_preset else '') or '自定义API'}]: "
+            ).strip() or (str(prev_api.get("provider_name") or "") if same_preset else "") or "自定义API"
+        else:
+            base_url = str(meta["base_url"])
+            provider_name = str(meta["name"])
+
+        # 2. API Key
+        prev_key = str(prev_api.get("api_key") or "") if same_preset else ""
+        if meta.get("requires_key", True):
+            if prev_key:
+                key_in = input(f"请输入 API Key（直接回车沿用已保存的 {_mask_key(prev_key)}）: ").strip()
+                api_key = key_in or prev_key
+            else:
+                api_key = input("请输入 API Key: ").strip()
+            if not api_key:
+                print("⚠️  API Key 不能为空，请重新输入。")
+                continue
+        else:
+            api_key = input("API Key（本地 Ollama 可直接回车跳过）: ").strip() or prev_key
+
+        # 3. Model selection
+        preset_models: list[str] = list(meta.get("models") or [])
+        prev_model = str(prev_api.get("model") or "") if same_preset else ""
+        if prev_model and prev_model not in preset_models:
+            preset_models = [prev_model] + preset_models
+
+        if preset_models:
+            print("\n🧠 请选择模型（也可直接输入自定义模型 ID）：")
+            for i, m in enumerate(preset_models, 1):
+                print(f"  [{i}] {m}")
+            raw_m = input(f"请输入编号或模型名 [默认 1: {preset_models[0]}]: ").strip()
+            if not raw_m:
+                chosen_model = preset_models[0]
+            elif raw_m.isdigit() and 1 <= int(raw_m) <= len(preset_models):
+                chosen_model = preset_models[int(raw_m) - 1]
+            else:
+                chosen_model = raw_m
+        else:
+            chosen_model = input(f"请输入模型名称（如 deepseek-chat / gpt-4o-mini）" + (f" [回车沿用 {prev_model}]" if prev_model else "") + ": ").strip() or prev_model
+            if not chosen_model:
+                print("⚠️  模型名称不能为空。")
+                continue
+
+        models_list = [chosen_model] + [m for m in preset_models if m != chosen_model]
+
+        new_api_cfg = {
+            "preset": preset_key,
+            "provider_name": provider_name,
+            "base_url": base_url.rstrip("/"),
+            "api_key": api_key,
+            "model": chosen_model,
+            "models": models_list,
+        }
+        llm_cfg["mode"] = "api"
+        llm_cfg["enabled"] = True
+        llm_cfg["api"] = new_api_cfg
+
+        # 4. Live connectivity test before starting server
+        print(f"\n🔌 正在测试连通性：{provider_name} / {chosen_model} ...")
+        try:
+            with FreeOpenCodeClient(llm_cfg) as test_client:
+                ok, info, elapsed = test_client.ping()
+        except Exception as e:
+            ok, info, elapsed = False, str(e), 0.0
+
+        if ok:
+            print(f"✅ 连通性测试通过！（{info}，耗时 {elapsed}s）")
+            save_config(cfg, config_path)
+            print(f"💾 已自动保存配置到 {config_path.name}（本地私有文件，不会上传 GitHub）。")
+            return
+
+        print(f"❌ 连通性测试失败：{info}")
+        retry = input("是否重新配置 API？[Y 重新填写 / n 忽略报错强行启动]: ").strip().lower()
+        if retry == "n":
+            save_config(cfg, config_path)
+            return
+        prev_api = new_api_cfg
+
+
+def interactive_select_llm_mode(cfg: dict[str, Any], config_path: Path) -> None:
+    """Interactive terminal prompt on startup: choose OpenCode local agent vs direct LLM API."""
+    llm_cfg = cfg.setdefault("llm", {})
+    has_saved_api = bool((llm_cfg.get("api") or {}).get("base_url") and (llm_cfg.get("api") or {}).get("model"))
+    current_mode = str(llm_cfg.get("mode") or "opencode").strip().lower()
+    current_desc = _describe_current_llm(cfg)
+
+    print("\n🤖 请选择本次 AI 驱动方式：")
+    if has_saved_api or current_mode == "opencode":
+        print(f"  [1] 沿用上次配置（当前: {current_desc}）  [默认回车]")
+        print("  [2] 启动本地 Agent（OpenCode 免费模型 · 零费用零套餐消耗）")
+        print("  [3] 直连大模型 API（选择平台 + 输入 API Key · 更快更稳）")
+        choice = input("\n请输入数字并按回车 [默认 1]: ").strip() or "1"
+        if choice == "1":
+            if current_mode == "api" and not has_saved_api:
+                _configure_api_interactive(cfg, config_path)
+            return
+        if choice == "2":
+            llm_cfg["mode"] = "opencode"
+            llm_cfg["enabled"] = True
+            save_config(cfg, config_path)
+            return
+        if choice == "3":
+            _configure_api_interactive(cfg, config_path)
+            return
+        print("ℹ️  未识别选项，默认沿用上次配置。")
+        return
 
 
 def cmd_stats(cfg: dict[str, Any]) -> None:
@@ -54,7 +230,11 @@ def cmd_import(cfg: dict[str, Any], json_file: str) -> None:
 
 
 def cmd_test_ai(cfg: dict[str, Any]) -> None:
-    print("🚀 正在临时冷启动 opencode serve --pure（仅使用免费模型，不消耗 Go 套餐）...")
+    mode = str(cfg.get("llm", {}).get("mode") or "opencode").lower()
+    if mode == "api":
+        print(f"🚀 正在测试直连大模型 API（{_describe_current_llm(cfg)}）...")
+    else:
+        print("🚀 正在临时冷启动 opencode serve --pure（仅使用免费模型，不消耗 Go 套餐）...")
     with FreeOpenCodeClient(cfg["llm"]) as llm:
         sample_job = {
             "job_name": "Java 后端开发工程师（应届/1-3年）",
@@ -67,8 +247,9 @@ def cmd_test_ai(cfg: dict[str, Any]) -> None:
         }
         prompt_text = cfg.get("prompt_screening", {}).get("user_prompt") or cfg.get("candidate", {}).get("summary", "")
         res = llm.score_job(prompt_text, sample_job)
-        print(f"✅ 免费模型测试成功：{res}")
-    print("🧹 opencode serve 已自动关闭回收。")
+        print(f"✅ 模型测试成功：{res}")
+    if mode != "api":
+        print("🧹 opencode serve 已自动关闭回收。")
 
 
 def cmd_run(cfg: dict[str, Any], dry_run: bool, no_ai: bool) -> None:
@@ -91,27 +272,33 @@ def cmd_run(cfg: dict[str, Any], dry_run: bool, no_ai: bool) -> None:
         risk_guard.check_quota()
 
         if cfg["llm"]["enabled"]:
-            print("🚀 正在随用随启临时 opencode serve（免费模型模式，绝不消耗 Go 套餐）...")
+            print(f"🚀 正在初始化 AI 引擎：{_describe_current_llm(cfg)}...")
 
-        # Context manager guarantees opencode serve is killed cleanly on ANY exit
         with FreeOpenCodeClient(cfg["llm"]) as llm:
             runner = BossAutoRunner(cfg, PROJECT_ROOT, db, llm, filter_engine, risk_guard)
             runner.run()
 
-        if cfg["llm"]["enabled"]:
+        if cfg["llm"]["enabled"] and str(cfg["llm"].get("mode", "opencode")) != "api":
             print("🧹 临时 opencode serve 子进程已自动回收，后台零残留。")
     finally:
         db.close()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="BOSS 直聘 AI 精准筛选与防风控自动打招呼助手（Phase 1）")
+    parser = argparse.ArgumentParser(description="BOSS 直聘 AI 精准筛选与防风控自动打招呼助手")
     parser.add_argument("-c", "--config", default=str(PROJECT_ROOT / "config.yaml"), help="配置文件路径")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_serve = sub.add_parser("serve", help="启动本地 AI 筛选服务（配合日常 Chrome 悬浮面板操作，零反爬，推荐）")
     p_serve.add_argument("--port", type=int, default=18765, help="本地监听端口（默认 18765）")
     p_serve.add_argument("--no-ai", action="store_true", help="跳过 L2 AI 打分，仅本地规则")
+    p_serve.add_argument(
+        "--mode",
+        choices=["opencode", "api"],
+        default=None,
+        help="直接指定 AI 驱动模式：opencode（本地免费 Agent）或 api（直连大模型 API）",
+    )
+    p_serve.add_argument("--no-prompt", action="store_true", help="跳过终端交互菜单，直接按 config.yaml 启动")
 
     p_run = sub.add_parser("run", help="Playwright 独立浏览器模式")
     p_run.add_argument("--dry-run", action="store_true", help="试运行模式：只做筛选和 AI 打分，不真正点击立即沟通")
@@ -121,10 +308,11 @@ def main() -> None:
     p_imp.add_argument("json_file", help="boss_greeting_records.json 路径")
 
     sub.add_parser("stats", help="查看本地数据库与今日配额统计")
-    sub.add_parser("test-ai", help="测试临时冷启动 opencode serve 免费模型打分与自动回收")
+    sub.add_parser("test-ai", help="测试当前配置的 AI 模型打分连通性")
 
     args = parser.parse_args()
-    cfg = load_config(Path(args.config))
+    cfg_path = Path(args.config)
+    cfg = load_config(cfg_path)
 
     if args.command == "stats":
         cmd_stats(cfg)
@@ -133,7 +321,15 @@ def main() -> None:
     elif args.command == "test-ai":
         cmd_test_ai(cfg)
     elif args.command == "serve":
-        run_local_server(cfg, PROJECT_ROOT, config_path=Path(args.config), port=args.port, no_ai=args.no_ai)
+        if not args.no_ai:
+            if args.mode:
+                cfg.setdefault("llm", {})["mode"] = args.mode
+                if args.mode == "api" and not (cfg["llm"].get("api") or {}).get("base_url"):
+                    if sys.stdin.isatty():
+                        _configure_api_interactive(cfg, cfg_path)
+            elif not args.no_prompt and sys.stdin.isatty():
+                interactive_select_llm_mode(cfg, cfg_path)
+        run_local_server(cfg, PROJECT_ROOT, config_path=cfg_path, port=args.port, no_ai=args.no_ai)
     elif args.command == "run":
         cmd_run(cfg, dry_run=args.dry_run, no_ai=args.no_ai)
 

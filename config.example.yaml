@@ -58,6 +58,8 @@ dedup:
 
 llm:
   enabled: true
+  mode: opencode            # opencode（本地免费 Agent，零费用）| api（直连 OpenAI 兼容大模型 API，更快更稳）
+  # ---- 模式 A：OpenCode 本地免费模型（mode=opencode 时生效） ----
   strict_free_only: true
   provider_id: opencode
   primary_model: deepseek-v4.1-flash-free
@@ -66,7 +68,17 @@ llm:
     - nemotron-3.5-lightning-free
     - hy4-flash-free
     - mimo-v2.6-flash-free
-  timeout_seconds: 18
+  # ---- 模式 B：直连大模型 API（mode=api 时生效，启动时也可在终端向导自动生成） ----
+  api:
+    preset: deepseek        # deepseek | siliconflow | zhipu | dashscope | moonshot | ark | gemini | openai | ollama | custom
+    provider_name: "DeepSeek 官方"
+    base_url: "https://api.deepseek.com/v1"
+    api_key: ""             # 请勿将真实 Key 提交到 Git 仓库（config.yaml 已在 .gitignore）
+    model: "deepseek-chat"
+    models:
+      - deepseek-chat
+      - deepseek-reasoner
+  timeout_seconds: 25
   serve_startup_timeout: 20
 
 risk_control:
