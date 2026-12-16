@@ -12,7 +12,7 @@ from src.boss_runner import BossAutoRunner
 from src.db import Database
 from src.filter_engine import FilterEngine
 from src.import_history import import_scriptcat_records
-from src.llm_client import API_PRESETS, OPENCODE_GO_MODELS, FreeOpenCodeClient
+from src.llm_client import AGY_MODELS, API_PRESETS, OPENCODE_GO_MODELS, FreeOpenCodeClient
 from src.risk_guard import RiskGuard
 from src.server import run_local_server
 
@@ -52,6 +52,9 @@ def _describe_current_llm(cfg: dict[str, Any]) -> str:
         pname = str(api_cfg.get("provider_name") or API_PRESETS.get(preset, {}).get("name") or preset)
         model = str(api_cfg.get("model") or "")
         return f"直连 API · {pname} / {model}"
+    if mode == "agy":
+        model = str(llm_cfg.get("agy_primary_model") or (llm_cfg.get("agy_models") or AGY_MODELS)[0])
+        return f"Antigravity CLI (agy) · {model}"
     provider_id = str(llm_cfg.get("provider_id") or "opencode")
     model = str(llm_cfg.get("primary_model") or (llm_cfg.get("models") or ["deepseek-v4.1-flash-free"])[0])
     if provider_id == "opencode-go" and not bool(llm_cfg.get("strict_free_only", True)):
@@ -188,8 +191,9 @@ def interactive_select_llm_mode(cfg: dict[str, Any], config_path: Path) -> None:
     print("\n🤖 请选择本次 AI 驱动方式：")
     print(f"  [1] 沿用上次配置（当前: {current_desc}）  [默认回车]")
     print("  [2] OpenCode 免费模型（零费用 · 零 Go 套餐消耗）")
-    print("  [3] OpenCode Go 套餐（极速通道 · deepseek-v4.1-flash-fast / qwen3.8-flash 等）")
-    print("  [4] 直连大模型 API（选择平台 + 输入 API Key）")
+    print("  [3] OpenCode Go 套餐（极速通道 · minimax-m3.1-flash / claude-haiku-5-5 等）")
+    print("  [4] Antigravity CLI (agy)（使用本地 agy 账号额度 · gemini-4-neon-low 等）")
+    print("  [5] 直连大模型 API（Agnes / DeepSeek / 硅基流动 / 智谱 / 通义等）")
     choice = input("\n请输入数字并按回车 [默认 1]: ").strip() or "1"
     if choice == "1":
         if current_mode == "api" and not has_saved_api:
@@ -218,6 +222,13 @@ def interactive_select_llm_mode(cfg: dict[str, Any], config_path: Path) -> None:
         save_config(cfg, config_path)
         return
     if choice == "4":
+        llm_cfg["mode"] = "agy"
+        llm_cfg["agy_primary_model"] = AGY_MODELS[0]
+        llm_cfg["agy_models"] = list(AGY_MODELS)
+        llm_cfg["enabled"] = True
+        save_config(cfg, config_path)
+        return
+    if choice == "5":
         _configure_api_interactive(cfg, config_path)
         return
     print("ℹ️  未识别选项，默认沿用上次配置。")
@@ -310,9 +321,9 @@ def main() -> None:
     p_serve.add_argument("--no-ai", action="store_true", help="跳过 L2 AI 打分，仅本地规则")
     p_serve.add_argument(
         "--mode",
-        choices=["opencode", "opencode-go", "api"],
+        choices=["opencode", "opencode-go", "agy", "api"],
         default=None,
-        help="直接指定 AI 驱动模式：opencode（免费）、opencode-go（Go 套餐极速）或 api（直连大模型 API）",
+        help="直接指定 AI 驱动模式：opencode（免费）、opencode-go（Go 套餐极速）、agy（Antigravity CLI）或 api（直连大模型 API）",
     )
     p_serve.add_argument("--no-prompt", action="store_true", help="跳过终端交互菜单，直接按 config.yaml 启动")
 
@@ -345,6 +356,12 @@ def main() -> None:
                 llm_cfg["strict_free_only"] = False
                 llm_cfg["primary_model"] = OPENCODE_GO_MODELS[0]
                 llm_cfg["models"] = list(OPENCODE_GO_MODELS)
+                save_config(cfg, cfg_path)
+            elif args.mode == "agy":
+                llm_cfg = cfg.setdefault("llm", {})
+                llm_cfg["mode"] = "agy"
+                llm_cfg["agy_primary_model"] = AGY_MODELS[0]
+                llm_cfg["agy_models"] = list(AGY_MODELS)
                 save_config(cfg, cfg_path)
             elif args.mode:
                 cfg.setdefault("llm", {})["mode"] = args.mode

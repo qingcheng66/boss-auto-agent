@@ -197,13 +197,16 @@ class LocalAgentState:
         if "city_pool" in patch and isinstance(patch["city_pool"], list):
             hf["city_pool"] = [str(x).strip() for x in patch["city_pool"] if str(x).strip()]
 
-        # 模型实时热切换（兼容直连 API 与 OpenCode 免费模式）
+        # 模型实时热切换（兼容直连 API、Antigravity CLI 与 OpenCode 模式）
         if "primary_model" in patch and patch["primary_model"]:
             new_models = self.llm.set_primary_model(str(patch["primary_model"]))
             if self.llm.mode == "api":
                 api_cfg = llm_cfg.setdefault("api", {})
                 api_cfg["model"] = new_models[0]
                 api_cfg["models"] = new_models
+            elif self.llm.mode == "agy":
+                llm_cfg["agy_primary_model"] = new_models[0]
+                llm_cfg["agy_models"] = new_models
             else:
                 llm_cfg["primary_model"] = new_models[0]
                 llm_cfg["models"] = new_models
@@ -314,11 +317,16 @@ def run_local_server(
         risk_guard = RiskGuard(cfg["risk_control"], db)
 
         if cfg["llm"]["enabled"]:
-            if str(cfg["llm"].get("mode") or "opencode").lower() == "api":
+            llm_mode = str(cfg["llm"].get("mode") or "opencode").lower()
+            if llm_mode == "api":
                 api_cfg = cfg["llm"].get("api") or {}
                 print(
                     f"🚀 正在启动直连大模型 API 模式：{api_cfg.get('provider_name') or api_cfg.get('preset')} "
                     f"/ {api_cfg.get('model')}（无需启动 OpenCode 子进程）..."
+                )
+            elif llm_mode == "agy":
+                print(
+                    f"🛸 正在启动 Antigravity CLI (agy) 模式：{cfg['llm'].get('agy_primary_model') or 'gemini-4-neon-low'}..."
                 )
             elif str(cfg["llm"].get("provider_id") or "opencode") == "opencode-go" and not bool(cfg["llm"].get("strict_free_only", True)):
                 print(
@@ -772,7 +780,7 @@ def run_local_server(
             finally:
                 server.server_close()
 
-        if cfg["llm"]["enabled"] and str(cfg["llm"].get("mode") or "opencode").lower() != "api":
+        if cfg["llm"]["enabled"] and str(cfg["llm"].get("mode") or "opencode").lower() == "opencode":
             print("🧹 临时 opencode serve 子进程已自动回收，后台零残留。")
     finally:
         db.close()

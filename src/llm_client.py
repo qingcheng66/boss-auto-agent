@@ -4,6 +4,7 @@ import atexit
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -23,6 +24,15 @@ OPENCODE_GO_MODELS: list[str] = [
     "deepseek-v4.1-flash-fast",
     "glm-5.3-flash",
     "gemini-4-argon",
+]
+
+
+# Antigravity CLI (agy) 推荐模型列表（优先低思考/轻量档以降低延迟与额度消耗）
+AGY_MODELS: list[str] = [
+    "gemini-4-hydrogen-low",
+    "gemini-4-neon-low",
+    "gemini-4-carbon-low",
+    "claude-sonnet-5-5-low",
 ]
 
 
@@ -177,7 +187,7 @@ class FreeOpenCodeClient:
     def __init__(self, llm_cfg: dict[str, Any]) -> None:
         self.enabled: bool = bool(llm_cfg.get("enabled", True))
         self.mode: str = str(llm_cfg.get("mode") or "opencode").strip().lower()
-        if self.mode not in ("opencode", "api"):
+        if self.mode not in ("opencode", "api", "agy"):
             self.mode = "opencode"
 
         self.strict_free_only: bool = bool(llm_cfg.get("strict_free_only", True))
@@ -210,6 +220,14 @@ class FreeOpenCodeClient:
         if oc_primary and oc_primary in self.opencode_models:
             self.opencode_models = [oc_primary] + [m for m in self.opencode_models if m != oc_primary]
 
+        # Antigravity CLI (agy) models config
+        self.agy_models: list[str] = [
+            str(m).strip() for m in (llm_cfg.get("agy_models") or AGY_MODELS) if str(m).strip()
+        ]
+        agy_primary = str(llm_cfg.get("agy_primary_model") or "").strip()
+        if agy_primary and agy_primary in self.agy_models:
+            self.agy_models = [agy_primary] + [m for m in self.agy_models if m != agy_primary]
+
         # Active model list exposed to server/UI
         if self.mode == "api":
             if not self.api_base_url:
@@ -218,6 +236,9 @@ class FreeOpenCodeClient:
                 raise ValueError("直连 API 模式下必须配置 api.model")
             self.models: list[str] = list(self.api_models)
             self.provider_label: str = f"直连 API · {self.api_provider_name}"
+        elif self.mode == "agy":
+            self.models = list(self.agy_models)
+            self.provider_label = "本地 Agent · Antigravity CLI (agy)"
         elif self.provider_id == "opencode-go" and not self.strict_free_only:
             self.models = list(self.opencode_models)
             self.provider_label = "OpenCode Go 套餐（极速通道）"
@@ -233,6 +254,9 @@ class FreeOpenCodeClient:
         self._session_id: str | None = None
         self._session_turn_count: int = 0
         self._json_mode_supported: bool = True
+        self._agy_bin: str = ""
+        self._agy_conversation_id: str | None = None
+        self._agy_turn_count: int = 0
 
     def set_primary_model(self, model_id: str) -> list[str]:
         m = model_id.strip()
@@ -242,6 +266,11 @@ class FreeOpenCodeClient:
             self.opencode_models = [m] + [x for x in self.opencode_models if x != m]
             self.models = list(self.opencode_models)
             self._session_id = None
+        elif self.mode == "agy":
+            self.agy_models = [m] + [x for x in self.agy_models if x != m]
+            self.models = list(self.agy_models)
+            self._agy_conversation_id = None
+            self._agy_turn_count = 0
         else:
             self.api_models = [m] + [x for x in self.api_models if x != m]
             self.models = list(self.api_models)
@@ -269,6 +298,13 @@ class FreeOpenCodeClient:
             if self._client is not None:
                 return
             self._client = _build_remote_httpx_client(self.api_base_url, self.timeout_seconds)
+            return
+
+        if self.mode == "agy":
+            agy_bin = shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
+            if not os.path.exists(agy_bin):
+                raise RuntimeError("未找到 Antigravity CLI (agy)，请确认已安装 agy 并登录。")
+            self._agy_bin = agy_bin
             return
 
         # OpenCode managed subprocess mode
@@ -456,9 +492,59 @@ class FreeOpenCodeClient:
                 continue
         raise RuntimeError(f"免费模型响应超时或失败: {last_err}")
 
+    def _call_agy_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
+        if not self._agy_bin:
+            self.start()
+        last_err: Exception | None = None
+        timeout_sec = max(35, int(self.timeout_seconds))
+        for model_id in self.models[:2]:
+            t0 = time.time()
+            try:
+                cmd = [
+                    self._agy_bin,
+                    "--model", model_id,
+                    "--disable-slash-commands",
+                    "--output-format", "json",
+                    "--print-timeout", f"{timeout_sec}s",
+                ]
+                # Reuse conversation up to 8 turns to hit prompt cache and speed up replies
+                if self._agy_conversation_id and self._agy_turn_count < 8:
+                    cmd.extend(["--conversation", self._agy_conversation_id])
+                cmd.extend(["-p", prompt])
+
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_sec + 15,
+                )
+                stdout = (proc.stdout or "").strip()
+                if proc.returncode != 0 or not stdout:
+                    err_txt = (proc.stderr or stdout or f"exit={proc.returncode}")[:240].replace("\n", " ")
+                    raise RuntimeError(err_txt)
+
+                envelope = _extract_json_object(stdout)
+                if envelope.get("status") != "SUCCESS":
+                    raise RuntimeError(str(envelope.get("error") or envelope.get("status") or "agy error")[:240])
+                cid = str(envelope.get("conversation_id") or "").strip()
+                if cid:
+                    self._agy_conversation_id = cid
+                    self._agy_turn_count += 1
+                raw_resp = str(envelope.get("response") or "").strip()
+                parsed = _extract_json_object(raw_resp)
+                return parsed, f"agy/{model_id}", round(time.time() - t0, 2)
+            except Exception as e:
+                last_err = e
+                self._agy_conversation_id = None
+                self._agy_turn_count = 0
+                continue
+        raise RuntimeError(f"Antigravity CLI (agy) 调用失败: {last_err}")
+
     def _call_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
         if self.mode == "api":
             return self._call_openai_compat_json(prompt)
+        if self.mode == "agy":
+            return self._call_agy_json(prompt)
         return self._call_opencode_json(prompt)
 
     def ping(self) -> tuple[bool, str, float]:
