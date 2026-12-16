@@ -880,7 +880,7 @@
       for (const c of cats) mergedMap.set(c.category, c);
       for (const [k] of Object.entries(notes)) {
         if (!mergedMap.has(k)) {
-          mergedMap.set(k, { category: k, total: 0, passed: 0, avg_score: 0, sub_categories: [] });
+          mergedMap.set(k, { category: k, total: 0, passed: 0, rejected: 0, batch_skip: 0, avg_score: 0, sub_categories: [] });
         }
       }
       const list = [...mergedMap.values()];
@@ -892,21 +892,131 @@
       for (const c of list) {
         const card = document.createElement("div");
         card.className = "bl2-rec-item";
+        const rejTotal = c.rejected ?? Math.max(0, (c.total || 0) - (c.passed || 0));
+        const bsTotal = c.batch_skip || 0;
         const subHtml = (c.sub_categories || [])
-          .map((s) => `<span style="font-size:11px;padding:2px 8px;border-radius:999px;background:#f1f5f9;color:#334155;border:1px solid #e2e8f0;">${s.name} <b>${s.total}</b>${s.passed ? ` (过${s.passed})` : ""}</span>`)
+          .map((s) => {
+            const sRej = s.rejected ?? Math.max(0, (s.total || 0) - (s.passed || 0));
+            return `<button type="button" class="bl2-subcat-btn" data-sub="${s.name.replace(/"/g, "&quot;")}" title="点击展开「${s.name}」下全部扫描过的岗位（含淘汰/预筛）" style="cursor:pointer;font-size:11px;padding:3px 9px;border-radius:999px;background:#f1f5f9;color:#334155;border:1px solid #e2e8f0;display:inline-flex;align-items:center;gap:4px;"><span>${s.name}</span><b>${s.total}</b><span style="color:#059669;">✓${s.passed}</span><span style="color:#dc2626;">✕${sRej}</span></button>`;
+          })
           .join(" ");
         const curNote = notes[c.category] || "";
         card.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-            <b style="font-size:13.5px;color:#0f172a;">📂 ${c.category}</b>
-            <span style="font-size:11px;color:#008f8e;font-weight:700;">扫 ${c.total} ｜ 过 ${c.passed} ｜ 均分 ${c.avg_score}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <b class="bl2-cat-title" style="font-size:13.5px;color:#0f172a;cursor:pointer;" title="点击展开/收起该大类全部岗位明细">📂 ${c.category} <span class="bl2-cat-arrow" style="font-size:11px;color:#64748b;font-weight:500;">▾ 查看明细</span></b>
+            <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:11px;font-weight:700;">
+              <span style="padding:1px 7px;border-radius:999px;background:#f1f5f9;color:#334155;">扫 ${c.total}</span>
+              <span style="padding:1px 7px;border-radius:999px;background:#ecfdf5;color:#047857;">✅ 命中 ${c.passed}</span>
+              <span style="padding:1px 7px;border-radius:999px;background:#fef2f2;color:#b91c1c;">🚫 淘汰 ${rejTotal}${bsTotal ? ` (预筛${bsTotal})` : ""}</span>
+            </div>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">${subHtml || '<span style="font-size:11px;color:#94a3b8;">暂无细类记录</span>'}</div>
+          <div class="bl2-cat-drawer" style="display:none;margin-bottom:8px;padding:8px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+              <span class="bl2-drawer-label" style="font-size:11.5px;font-weight:700;color:#0f172a;"></span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="bl2-fpill bl2-dw-filter active" data-out="all">全部</button>
+                <button type="button" class="bl2-fpill bl2-dw-filter" data-out="rejected">仅看淘汰/预筛</button>
+                <button type="button" class="bl2-fpill bl2-dw-filter" data-out="passed">仅看命中</button>
+              </div>
+            </div>
+            <div class="bl2-drawer-list" style="max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
+          </div>
           <div style="display:flex;gap:6px;">
-            <input class="bl2-input bl2-cat-note-input" style="font-size:11.5px;padding:5px 9px;" placeholder="给「${c.category}」写专属筛选备注（如：只投研发，拒绝标注/外包）" />
+            <input class="bl2-input bl2-cat-note-input" style="font-size:11.5px;padding:5px 9px;" placeholder="给「${c.category}」写专属筛选备注（如：只投研发，或：U3D实习可放行）" />
             <button class="bl2-icon-btn bl2-cat-note-save" style="background:#f0fdfa;color:#008f8e;border-color:#99f6e4;white-space:nowrap;">保存备注</button>
           </div>
         `;
+
+        const drawer = card.querySelector(".bl2-cat-drawer");
+        const drawerLabel = card.querySelector(".bl2-drawer-label");
+        const drawerList = card.querySelector(".bl2-drawer-list");
+        const arrowEl = card.querySelector(".bl2-cat-arrow");
+        let activeSub = "";
+        let activeOut = "all";
+
+        async function openDrawer(subName, outcome = "all") {
+          activeSub = subName;
+          activeOut = outcome;
+          drawer.style.display = "block";
+          arrowEl.textContent = "▴ 收起明细";
+          drawerLabel.textContent = subName ? `细类：${c.category} / ${subName}` : `大类全部：${c.category}`;
+          card.querySelectorAll(".bl2-dw-filter").forEach((b) => b.classList.toggle("active", b.dataset.out === outcome));
+          card.querySelectorAll(".bl2-subcat-btn").forEach((b) => {
+            const isSel = b.dataset.sub === subName;
+            b.style.background = isSel ? "#0f766e" : "#f1f5f9";
+            b.style.color = isSel ? "#fff" : "#334155";
+            b.style.borderColor = isSel ? "#0f766e" : "#e2e8f0";
+          });
+          drawerList.innerHTML = `<div style="font-size:11.5px;color:#64748b;text-align:center;padding:10px;">加载岗位明细中...</div>`;
+          try {
+            const qUrl = `/api/category_jobs?category=${encodeURIComponent(c.category)}&sub_category=${encodeURIComponent(subName)}&outcome=${encodeURIComponent(outcome)}&limit=80`;
+            const jr = await apiRequest("GET", qUrl, null, 6000);
+            const jobs = jr.jobs || [];
+            if (!jobs.length) {
+              drawerList.innerHTML = `<div style="font-size:11.5px;color:#94a3b8;text-align:center;padding:10px;">当前筛选下暂无岗位</div>`;
+              return;
+            }
+            drawerList.innerHTML = "";
+            for (const j of jobs) {
+              const row = document.createElement("div");
+              const isPass = !!j.passed;
+              const isBatch = j.stage === "BATCH_SKIP";
+              const badgeText = isPass
+                ? (j.ai_score != null ? `✅ 命中 ${j.ai_score}分` : "✅ 已沟通")
+                : (isBatch ? "⚡ 预筛跳过" : `🚫 淘汰 ${j.ai_score ?? 0}分`);
+              const badgeBg = isPass ? "#ecfdf5" : (isBatch ? "#fffbeb" : "#fef2f2");
+              const badgeCol = isPass ? "#047857" : (isBatch ? "#b45309" : "#b91c1c");
+              row.style.cssText = "background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:6px 8px;font-size:11.5px;";
+              row.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:2px;">
+                  <b class="j-title" style="color:#0f172a;"></b>
+                  <span style="font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:${badgeBg};color:${badgeCol};white-space:nowrap;">${badgeText}</span>
+                </div>
+                <div class="j-meta" style="color:#64748b;font-size:11px;line-height:1.4;"></div>
+              `;
+              row.querySelector(".j-title").textContent = `${j.company_name || ""} · ${j.job_name || ""}`;
+              const subPrefix = (!subName && j.sub_category) ? `[${j.sub_category}] ` : "";
+              row.querySelector(".j-meta").textContent = `${subPrefix}${j.reason || "—"}${j.sort_time ? " · " + String(j.sort_time).slice(5, 16) : ""}`;
+              drawerList.appendChild(row);
+            }
+          } catch (_) {
+            drawerList.innerHTML = `<div style="font-size:11.5px;color:#ef4444;text-align:center;padding:10px;">加载明细失败</div>`;
+          }
+        }
+
+        function closeDrawer() {
+          drawer.style.display = "none";
+          arrowEl.textContent = "▾ 查看明细";
+          activeSub = "";
+          card.querySelectorAll(".bl2-subcat-btn").forEach((b) => {
+            b.style.background = "#f1f5f9";
+            b.style.color = "#334155";
+            b.style.borderColor = "#e2e8f0";
+          });
+        }
+
+        card.querySelector(".bl2-cat-title").onclick = () => {
+          if (drawer.style.display === "block" && activeSub === "") {
+            closeDrawer();
+          } else {
+            openDrawer("", activeOut);
+          }
+        };
+        card.querySelectorAll(".bl2-subcat-btn").forEach((btn) => {
+          btn.onclick = () => {
+            const subName = btn.dataset.sub || "";
+            if (drawer.style.display === "block" && activeSub === subName) {
+              closeDrawer();
+            } else {
+              openDrawer(subName, activeOut);
+            }
+          };
+        });
+        card.querySelectorAll(".bl2-dw-filter").forEach((btn) => {
+          btn.onclick = () => openDrawer(activeSub, btn.dataset.out || "all");
+        });
+
         const inp = card.querySelector(".bl2-cat-note-input");
         inp.value = curNote;
         card.querySelector(".bl2-cat-note-save").onclick = async () => {

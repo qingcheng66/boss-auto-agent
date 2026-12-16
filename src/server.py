@@ -438,6 +438,18 @@ def run_local_server(
                         self._send_json(200, {"ok": True, "categories": stats, "category_notes": notes})
                         return
 
+                    if route == "/api/category_jobs":
+                        cat = (qs.get("category") or [""])[0].strip()
+                        sub = (qs.get("sub_category") or [""])[0].strip()
+                        outcome = (qs.get("outcome") or ["all"])[0].strip().lower()
+                        if outcome not in ("all", "passed", "rejected"):
+                            outcome = "all"
+                        limit = min(150, max(10, int((qs.get("limit") or ["80"])[0])))
+                        with state.lock:
+                            jobs = state.db.list_jobs_by_category(cat, sub_category=sub, outcome=outcome, limit=limit)
+                        self._send_json(200, {"ok": True, "category": cat, "sub_category": sub, "outcome": outcome, "jobs": jobs})
+                        return
+
                     if route == "/api/export_csv":
                         with state.lock:
                             rows = state.db.list_recent_applications(limit=50000, keyword="")

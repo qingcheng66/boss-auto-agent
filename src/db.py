@@ -252,11 +252,23 @@ class Database:
         rows = self.conn.execute(
             """
             WITH combined AS (
-                SELECT job_uid, TRIM(category) AS cat, TRIM(sub_category) AS sub_cat, passed, ai_score
+                SELECT
+                    job_uid,
+                    TRIM(category) AS cat,
+                    TRIM(sub_category) AS sub_cat,
+                    passed,
+                    CASE WHEN stage = 'BATCH_SKIP' THEN 1 ELSE 0 END AS is_batch_skip,
+                    ai_score
                 FROM decision_logs
                 WHERE stage IN ('L2_AI', 'BATCH_SKIP') AND TRIM(COALESCE(category, '')) != ''
                 UNION ALL
-                SELECT job_uid, TRIM(category) AS cat, TRIM(sub_category) AS sub_cat, 1 AS passed, ai_score
+                SELECT
+                    job_uid,
+                    TRIM(category) AS cat,
+                    TRIM(sub_category) AS sub_cat,
+                    1 AS passed,
+                    0 AS is_batch_skip,
+                    ai_score
                 FROM applications
                 WHERE TRIM(COALESCE(category, '')) != ''
             ),
@@ -266,6 +278,7 @@ class Database:
                     MAX(cat) AS cat,
                     MAX(sub_cat) AS sub_cat,
                     MAX(passed) AS passed,
+                    CASE WHEN MAX(passed) = 1 THEN 0 ELSE MAX(is_batch_skip) END AS is_batch_skip,
                     MAX(ai_score) AS ai_score
                 FROM combined
                 GROUP BY job_uid
@@ -275,6 +288,8 @@ class Database:
                 COALESCE(NULLIF(sub_cat, ''), '其他细分') AS sub_cat,
                 COUNT(*) AS total,
                 SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) AS passed_cnt,
+                SUM(CASE WHEN passed = 0 THEN 1 ELSE 0 END) AS rejected_cnt,
+                SUM(CASE WHEN is_batch_skip = 1 THEN 1 ELSE 0 END) AS batch_skip_cnt,
                 ROUND(AVG(CASE WHEN ai_score IS NOT NULL THEN ai_score END), 1) AS avg_score
             FROM dedup
             GROUP BY cat, sub_cat
@@ -286,13 +301,26 @@ class Database:
             cat = r["cat"]
             g = grouped.setdefault(
                 cat,
-                {"category": cat, "total": 0, "passed": 0, "score_sum": 0.0, "score_n": 0, "sub_categories": []},
+                {
+                    "category": cat,
+                    "total": 0,
+                    "passed": 0,
+                    "rejected": 0,
+                    "batch_skip": 0,
+                    "score_sum": 0.0,
+                    "score_n": 0,
+                    "sub_categories": [],
+                },
             )
             cnt = int(r["total"])
             p_cnt = int(r["passed_cnt"] or 0)
+            rej_cnt = int(r["rejected_cnt"] or 0)
+            bs_cnt = int(r["batch_skip_cnt"] or 0)
             avg_s = r["avg_score"]
             g["total"] += cnt
             g["passed"] += p_cnt
+            g["rejected"] += rej_cnt
+            g["batch_skip"] += bs_cnt
             if avg_s is not None:
                 g["score_sum"] += float(avg_s) * cnt
                 g["score_n"] += cnt
@@ -301,6 +329,8 @@ class Database:
                     "name": r["sub_cat"],
                     "total": cnt,
                     "passed": p_cnt,
+                    "rejected": rej_cnt,
+                    "batch_skip": bs_cnt,
                     "avg_score": avg_s if avg_s is not None else 0,
                 }
             )
@@ -311,12 +341,77 @@ class Database:
                     "category": g["category"],
                     "total": g["total"],
                     "passed": g["passed"],
+                    "rejected": g["rejected"],
+                    "batch_skip": g["batch_skip"],
                     "avg_score": round(g["score_sum"] / g["score_n"], 1) if g["score_n"] else 0,
                     "sub_categories": g["sub_categories"],
                 }
             )
         result.sort(key=lambda x: x["total"], reverse=True)
         return result
+
+    def list_jobs_by_category(
+        self,
+        category: str,
+        sub_category: str = "",
+        outcome: str = "all",
+        limit: int = 80,
+    ) -> list[dict[str, Any]]:
+        """List deduped jobs (both greeted and rejected/batch-skipped) under a category or sub_category."""
+        cat = (category or "").strip()
+        sub = (sub_category or "").strip()
+        rows = self.conn.execute(
+            """
+            WITH combined AS (
+                SELECT
+                    job_uid,
+                    company_name,
+                    job_name,
+                    COALESCE(NULLIF(TRIM(category), ''), '未分类') AS cat,
+                    COALESCE(NULLIF(TRIM(sub_category), ''), '其他细分') AS sub_cat,
+                    stage,
+                    passed,
+                    ai_score,
+                    reason,
+                    created_at AS sort_time,
+                    1 AS prio
+                FROM decision_logs
+                WHERE stage IN ('L2_AI', 'BATCH_SKIP') AND TRIM(COALESCE(category, '')) != ''
+                UNION ALL
+                SELECT
+                    job_uid,
+                    company_name,
+                    job_name,
+                    COALESCE(NULLIF(TRIM(category), ''), '未分类') AS cat,
+                    COALESCE(NULLIF(TRIM(sub_category), ''), '其他细分') AS sub_cat,
+                    'APPLIED' AS stage,
+                    1 AS passed,
+                    ai_score,
+                    COALESCE(ai_reason, '') AS reason,
+                    COALESCE(apply_date, '') AS sort_time,
+                    2 AS prio
+                FROM applications
+                WHERE TRIM(COALESCE(category, '')) != ''
+            ),
+            ranked AS (
+                SELECT
+                    *,
+                    ROW_NUMBER() OVER (PARTITION BY job_uid ORDER BY prio DESC, sort_time DESC) AS rn
+                FROM combined
+            )
+            SELECT job_uid, company_name, job_name, cat AS category, sub_cat AS sub_category,
+                   stage, passed, ai_score, reason, sort_time
+            FROM ranked
+            WHERE rn = 1
+              AND cat = ?
+              AND (? = '' OR sub_cat = ?)
+              AND (? = 'all' OR (? = 'passed' AND passed = 1) OR (? = 'rejected' AND passed = 0))
+            ORDER BY sort_time DESC
+            LIMIT ?
+            """,
+            (cat, sub, sub, outcome, outcome, outcome, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def get_stats(self) -> dict[str, Any]:
         total = self.conn.execute("SELECT COUNT(*) FROM applications").fetchone()[0]
