@@ -16,6 +16,17 @@ from urllib.parse import urlparse
 import httpx
 
 
+# OpenCode 免费池精选降级链（按实测延迟与稳定性排序，全部 $0 免费）
+OPENCODE_FREE_MODELS: list[str] = [
+    "flint-v1.1-free",
+    "nemotron-3.5-lightning-free",
+    "iceman-free",
+    "deepseek-v4.1-flash-free",
+    "muse-ember-1.1-free",
+    "hy4-flash-free",
+]
+
+
 # OpenCode Go 套餐推荐高性价比模型列表（按价格低+速度快综合排序）
 OPENCODE_GO_MODELS: list[str] = [
     "claude-haiku-5-5",
@@ -216,7 +227,7 @@ class FreeOpenCodeClient:
 
         # OpenCode free models config
         self.opencode_models: list[str] = list(
-            llm_cfg.get("models", ["deepseek-v4.1-flash-free", "nemotron-3.5-lightning-free", "hy4-flash-free"])
+            llm_cfg.get("models", OPENCODE_FREE_MODELS)
         )
         oc_primary = str(llm_cfg.get("primary_model") or "").strip()
         if oc_primary and oc_primary in self.opencode_models:
@@ -261,6 +272,9 @@ class FreeOpenCodeClient:
         self._agy_conversation_id: str | None = None
         self._agy_turn_count: int = 0
         self._discovered_models: list[str] | None = None
+        # Circuit-breaker cooldown state for fast failover on free/flaky models
+        self._model_cooldown_until: dict[str, float] = {}
+        self._model_fail_streak: dict[str, int] = {}
 
     def set_reasoning_effort(self, effort: str) -> str:
         val = (effort or "off").strip().lower()
@@ -367,6 +381,9 @@ class FreeOpenCodeClient:
             self.models = list(self.api_models)
         if self._discovered_models is not None:
             self._discovered_models = [m] + [x for x in self._discovered_models if x != m]
+        # Manual model switch clears cooldown so user's explicit choice is tried immediately
+        self._model_cooldown_until.pop(m, None)
+        self._model_fail_streak.pop(m, None)
         return self.models
 
     def _validate_free_guardrail(self) -> None:
@@ -553,15 +570,51 @@ class FreeOpenCodeClient:
                 continue
         raise RuntimeError(f"直连 API 调用失败: {last_err}")
 
+    def _pick_opencode_candidates(self, max_tries: int = 3) -> list[str]:
+        """Return healthy OpenCode models first, skipping models in cooldown; expand with free fallback pool."""
+        now = time.time()
+        pool: list[str] = []
+        base_list = list(self.models)
+        if self.strict_free_only:
+            base_list.extend(OPENCODE_FREE_MODELS)
+        for m in base_list:
+            if m and m not in pool:
+                if self.strict_free_only and not m.endswith("-free"):
+                    continue
+                pool.append(m)
+
+        healthy = [m for m in pool if self._model_cooldown_until.get(m, 0.0) <= now]
+        if healthy:
+            return healthy[:max_tries]
+        # If every model is in cooldown, pick the ones closest to recovery
+        pool.sort(key=lambda m: self._model_cooldown_until.get(m, 0.0))
+        return pool[:2]
+
+    def _mark_model_failed(self, model_id: str, err: Exception) -> float:
+        streak = self._model_fail_streak.get(model_id, 0) + 1
+        self._model_fail_streak[model_id] = streak
+        cooldown = 60.0 if streak == 1 else 180.0
+        self._model_cooldown_until[model_id] = time.time() + cooldown
+        short_err = str(err).replace("\n", " ")[:80]
+        print(f"  ⚡ [快速降级] {model_id} 失败/超时({short_err})，已熔断冷却 {int(cooldown)}s，立即切换下一健康模型...")
+        return cooldown
+
+    def _mark_model_success(self, model_id: str) -> None:
+        self._model_fail_streak.pop(model_id, None)
+        self._model_cooldown_until.pop(model_id, None)
+
     def _call_opencode_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
         assert self._client is not None, "请先调用 start() 或使用 with 上下文"
         last_err: Exception | None = None
-        # Cap per-call timeout & total retry budget so slow free models never cascade past frontend timeout
-        per_req_timeout = min(self.timeout_seconds, 14.0)
+        is_free_mode = self.strict_free_only and self.provider_id == "opencode"
+        # Free models: tighter 9s per-model timeout + up to 3 healthy failover candidates
+        per_req_timeout = min(self.timeout_seconds, 9.0 if is_free_mode else 14.0)
         total_deadline = time.time() + 24.0
-        for model_id in self.models[:2]:
+        candidates = self._pick_opencode_candidates(max_tries=3 if is_free_mode else 2)
+
+        for model_id in candidates:
             remaining = total_deadline - time.time()
-            if remaining < 3.0:
+            if remaining < 2.5:
                 break
             t0 = time.time()
             try:
@@ -594,12 +647,14 @@ class FreeOpenCodeClient:
                 raw = "\n".join(texts).strip()
                 parsed = _extract_json_object(raw)
                 self._session_turn_count += 1
+                self._mark_model_success(model_id)
                 return parsed, f"{self.provider_id}/{model_id}", round(time.time() - t0, 2)
             except Exception as e:
                 last_err = e
                 self._session_id = None
+                self._mark_model_failed(model_id, e)
                 continue
-        raise RuntimeError(f"免费模型响应超时或失败: {last_err}")
+        raise RuntimeError(f"模型响应超时或失败: {last_err}")
 
     def _call_agy_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
         if not self._agy_bin:

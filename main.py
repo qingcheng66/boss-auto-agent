@@ -12,7 +12,7 @@ from src.boss_runner import BossAutoRunner
 from src.db import Database
 from src.filter_engine import FilterEngine
 from src.import_history import import_scriptcat_records
-from src.llm_client import AGY_MODELS, API_PRESETS, OPENCODE_GO_MODELS, FreeOpenCodeClient
+from src.llm_client import AGY_MODELS, API_PRESETS, OPENCODE_FREE_MODELS, OPENCODE_GO_MODELS, FreeOpenCodeClient
 from src.risk_guard import RiskGuard
 from src.server import run_local_server
 
@@ -203,12 +203,8 @@ def interactive_select_llm_mode(cfg: dict[str, Any], config_path: Path) -> None:
         llm_cfg["mode"] = "opencode"
         llm_cfg["provider_id"] = "opencode"
         llm_cfg["strict_free_only"] = True
-        llm_cfg["primary_model"] = "deepseek-v4.1-flash-free"
-        llm_cfg["models"] = [
-            "deepseek-v4.1-flash-free",
-            "nemotron-3.5-lightning-free",
-            "hy4-flash-free",
-        ]
+        llm_cfg["primary_model"] = OPENCODE_FREE_MODELS[0]
+        llm_cfg["models"] = list(OPENCODE_FREE_MODELS)
         llm_cfg["enabled"] = True
         save_config(cfg, config_path)
         return
