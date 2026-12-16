@@ -215,17 +215,68 @@ class Database:
         )
         self.conn.commit()
 
-    def get_category_stats(self) -> list[dict[str, Any]]:
+    def get_uncategorized_jobs(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Fetch recent uncategorized jobs across both decision_logs and applications (deduped by job_uid)."""
         rows = self.conn.execute(
             """
+            SELECT job_uid, company_name, job_name, MAX(ts) AS latest_ts FROM (
+                SELECT job_uid, company_name, job_name, id AS ts
+                FROM decision_logs
+                WHERE TRIM(COALESCE(category, '')) = '' AND TRIM(COALESCE(job_name, '')) != ''
+                UNION ALL
+                SELECT job_uid, company_name, job_name, apply_time_ms AS ts
+                FROM applications
+                WHERE TRIM(COALESCE(category, '')) = '' AND TRIM(COALESCE(job_name, '')) != ''
+            )
+            GROUP BY job_uid
+            ORDER BY latest_ts DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_job_category(self, job_uid: str, category: str, sub_category: str) -> None:
+        self.conn.execute(
+            "UPDATE decision_logs SET category = ?, sub_category = ? WHERE job_uid = ? AND TRIM(COALESCE(category, '')) = ''",
+            (category, sub_category, job_uid),
+        )
+        self.conn.execute(
+            "UPDATE applications SET category = ?, sub_category = ? WHERE job_uid = ? AND TRIM(COALESCE(category, '')) = ''",
+            (category, sub_category, job_uid),
+        )
+        self.conn.commit()
+
+    def get_category_stats(self) -> list[dict[str, Any]]:
+        """Aggregate all categorized jobs across both decision_logs and applications (deduped by job_uid)."""
+        rows = self.conn.execute(
+            """
+            WITH combined AS (
+                SELECT job_uid, TRIM(category) AS cat, TRIM(sub_category) AS sub_cat, passed, ai_score
+                FROM decision_logs
+                WHERE stage IN ('L2_AI', 'BATCH_SKIP') AND TRIM(COALESCE(category, '')) != ''
+                UNION ALL
+                SELECT job_uid, TRIM(category) AS cat, TRIM(sub_category) AS sub_cat, 1 AS passed, ai_score
+                FROM applications
+                WHERE TRIM(COALESCE(category, '')) != ''
+            ),
+            dedup AS (
+                SELECT
+                    job_uid,
+                    MAX(cat) AS cat,
+                    MAX(sub_cat) AS sub_cat,
+                    MAX(passed) AS passed,
+                    MAX(ai_score) AS ai_score
+                FROM combined
+                GROUP BY job_uid
+            )
             SELECT
-                COALESCE(NULLIF(TRIM(category), ''), '未分类') AS cat,
-                COALESCE(NULLIF(TRIM(sub_category), ''), '其他细分') AS sub_cat,
+                COALESCE(NULLIF(cat, ''), '未分类') AS cat,
+                COALESCE(NULLIF(sub_cat, ''), '其他细分') AS sub_cat,
                 COUNT(*) AS total,
                 SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) AS passed_cnt,
                 ROUND(AVG(CASE WHEN ai_score IS NOT NULL THEN ai_score END), 1) AS avg_score
-            FROM decision_logs
-            WHERE stage IN ('L2_AI', 'BATCH_SKIP') AND TRIM(COALESCE(category, '')) != ''
+            FROM dedup
             GROUP BY cat, sub_cat
             ORDER BY cat, total DESC
             """

@@ -466,6 +466,32 @@ def run_local_server(
                         self._send_json(200, {"ok": True, "category_notes": updated["category_notes"]})
                         return
 
+                    if self.path == "/api/backfill_categories":
+                        limit = min(200, max(10, int(data.get("limit") or 100)))
+                        with state.lock:
+                            jobs = state.db.get_uncategorized_jobs(limit=limit)
+                        if not jobs:
+                            self._send_json(200, {"ok": True, "classified": 0, "remaining": 0, "message": "所有历史记录均已完成分类"})
+                            return
+                        classified = 0
+                        batch_sz = 25
+                        for start in range(0, len(jobs), batch_sz):
+                            chunk = jobs[start : start + batch_sz]
+                            try:
+                                mapping = state.llm.batch_classify_jobs(chunk)
+                                with state.lock:
+                                    for uid, (cat, sub) in mapping.items():
+                                        state.db.update_job_category(uid, cat, sub)
+                                        classified += 1
+                            except Exception as e:
+                                print(f"  ⚠️ [历史归类] 批次 {start} 失败: {e}")
+                                continue
+                        with state.lock:
+                            rem = len(state.db.get_uncategorized_jobs(limit=1000))
+                        print(f"📊 [历史归类] 本次已归类 {classified} 条岗位，剩余未归类约 {rem} 条")
+                        self._send_json(200, {"ok": True, "classified": classified, "remaining": rem})
+                        return
+
                     if self.path == "/api/parse_persona":
                         raw_text = str(data.get("text") or "").strip()
                         pdf_b64 = str(data.get("pdf_base64") or "").strip()

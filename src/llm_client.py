@@ -367,3 +367,26 @@ class FreeOpenCodeClient:
         )
         persona = {k: str(parsed.get(k) or "").strip() for k in keys}
         return {"persona": persona, "model_used": model_used, "elapsed_sec": elapsed}
+
+    def batch_classify_jobs(self, jobs: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+        """Fast batch classifier for backfilling historical jobs (20~25 jobs per call)."""
+        if not self.enabled or not jobs:
+            return {}
+        lines = [f"[{i}] {j.get('company_name','')} - {j.get('job_name','')}" for i, j in enumerate(jobs)]
+        prompt = (
+            "请把下面这批招聘岗位快速归类为标准大类(cat)和细类(sub)。\n"
+            "常见大类参考：后端开发、AI工程、数据开发、前端全栈、测试运维、嵌入式硬件、产品设计、销售运营、职能综合、其他。\n"
+            "细类2-8字（如 Java后端、Python后端、AI应用/Agent、数据标注、ETL数据开发、带货主播、BD销售等）。\n"
+            "只输出严格合法 JSON（不要代码块或解释）：\n"
+            "{\"items\":[{\"i\":0,\"cat\":\"后端开发\",\"sub\":\"Java后端\"}]}\n\n"
+            + "\n".join(lines)
+        )
+        parsed, _, _ = self._call_free_json(prompt)
+        out: dict[str, tuple[str, str]] = {}
+        for item in parsed.get("items", []):
+            idx = item.get("i")
+            if isinstance(idx, int) and 0 <= idx < len(jobs):
+                cat = str(item.get("cat") or "").strip()[:20] or "其他"
+                sub = str(item.get("sub") or "").strip()[:24] or "通用"
+                out[jobs[idx]["job_uid"]] = (cat, sub)
+        return out

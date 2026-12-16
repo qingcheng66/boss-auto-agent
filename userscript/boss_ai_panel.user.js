@@ -1262,6 +1262,10 @@
             <div id="bl2-rec-box" class="bl2-rec-list"></div>
           </div>
           <div id="bl2-cat-view" style="display:none;flex-direction:column;gap:10px;flex:1;min-height:0;">
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button id="bl2-backfill-cat" class="bl2-primary-btn" style="flex:1;padding:7px 10px;font-size:12px;">✨ 一键 AI 归类历史岗位（每次100条）</button>
+              <button id="bl2-cat-refresh" class="bl2-icon-btn" style="white-space:nowrap;">刷新</button>
+            </div>
             <div style="display:flex;gap:6px;">
               <input id="bl2-new-cat-name" class="bl2-input" style="max-width:125px;font-size:12px;" placeholder="大类(如 AI工程)" />
               <input id="bl2-new-cat-note" class="bl2-input" style="font-size:12px;" placeholder="该类专属要求（如：只要研发岗，拒数据标注）" />
@@ -1599,6 +1603,26 @@
       vRec.style.display = "none";
       vCat.style.display = "flex";
       loadCategoryStats();
+    };
+    rootEl.querySelector("#bl2-cat-refresh").onclick = loadCategoryStats;
+    const backfillBtn = rootEl.querySelector("#bl2-backfill-cat");
+    backfillBtn.onclick = async () => {
+      backfillBtn.disabled = true;
+      backfillBtn.textContent = "⏳ 正在调用免费 AI 批量归类历史记录（约10秒）...";
+      try {
+        const res = await apiRequest("POST", "/api/backfill_categories", { limit: 100 }, 120000);
+        if (res && res.ok) {
+          showToast(`✅ 已归类 ${res.classified} 条历史岗位（剩余未归类 ${res.remaining} 条）`);
+          loadCategoryStats();
+        } else {
+          showToast(`❌ 归类失败：${res?.error || "未知错误"}`);
+        }
+      } catch (_) {
+        showToast("❌ 请求超时或本地服务未响应");
+      } finally {
+        backfillBtn.disabled = false;
+        backfillBtn.textContent = "✨ 一键 AI 归类历史岗位（每次100条）";
+      }
     };
     rootEl.querySelector("#bl2-new-cat-btn").onclick = async () => {
       const cName = (rootEl.querySelector("#bl2-new-cat-name").value || "").trim();
