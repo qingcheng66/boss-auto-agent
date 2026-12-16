@@ -225,11 +225,12 @@ class FreeOpenCodeClient:
             )
 
         prompt = (
-            "你是高效求职初筛器。请严格根据【用户的选岗要求】，对下面这批岗位列表卡片做快速批量初筛：\n"
+            "你是高效求职初筛与分类器。请严格根据【用户的选岗要求】，对下面这批岗位列表卡片做快速批量初筛并顺手归类：\n"
             "- 明显不符合用户要求的岗位设 keep=false，并用12字以内说明原因；\n"
-            "- 可能符合或需要点开看详细JD才能确认的岗位设 keep=true。\n"
+            "- 可能符合或需要点开看详细JD才能确认的岗位设 keep=true；\n"
+            "- 同时为每个岗位标注大类 cat（如 后端开发/AI工程/数据开发/前端全栈/测试运维/产品设计/销售运营/其他非研发）和细类 sub（2-8字，如 Java后端/数据标注/短剧编剧）。\n"
             "只输出严格合法的 JSON（不要任何解释或代码块），格式如下：\n"
-            "{\"items\": [{\"i\": 0, \"keep\": true, \"reason\": \"方向经验匹配\"}, {\"i\": 1, \"keep\": false, \"reason\": \"3-5年经验不符\"}]}\n\n"
+            "{\"items\": [{\"i\": 0, \"keep\": true, \"cat\": \"后端开发\", \"sub\": \"Java后端\", \"reason\": \"方向经验匹配\"}, {\"i\": 1, \"keep\": false, \"cat\": \"销售运营\", \"sub\": \"外贸销售\", \"reason\": \"非研发岗\"}]}\n\n"
             f"【用户的选岗要求】\n{user_prompt.strip()}\n\n"
             f"【待初筛岗位卡片】\n" + "\n".join(lines)
         )
@@ -242,10 +243,12 @@ class FreeOpenCodeClient:
                 decisions[idx_s] = {
                     "keep": bool(item.get("keep", True)),
                     "reason": str(item.get("reason", ""))[:40],
+                    "category": str(item.get("cat") or item.get("category") or "").strip()[:20],
+                    "sub_category": str(item.get("sub") or item.get("sub_category") or "").strip()[:24],
                 }
             # Any missing index defaults to keep=True so we don't accidentally drop good jobs
             for i in range(len(cards)):
-                decisions.setdefault(str(i), {"keep": True, "reason": "待看详情确认"})
+                decisions.setdefault(str(i), {"keep": True, "reason": "待看详情确认", "category": "", "sub_category": ""})
             return {"decisions": decisions, "model_used": model_used, "elapsed_sec": elapsed}
         except Exception as e:
             return {

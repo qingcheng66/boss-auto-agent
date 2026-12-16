@@ -225,7 +225,7 @@ class Database:
                 SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) AS passed_cnt,
                 ROUND(AVG(CASE WHEN ai_score IS NOT NULL THEN ai_score END), 1) AS avg_score
             FROM decision_logs
-            WHERE stage = 'L2_AI' AND TRIM(COALESCE(category, '')) != ''
+            WHERE stage IN ('L2_AI', 'BATCH_SKIP') AND TRIM(COALESCE(category, '')) != ''
             GROUP BY cat, sub_cat
             ORDER BY cat, total DESC
             """

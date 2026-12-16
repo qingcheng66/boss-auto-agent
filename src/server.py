@@ -548,13 +548,32 @@ def run_local_server(
                             decisions = batch_res.get("decisions", {})
                             kept_cnt = 0
                             for sub_i, orig_idx in enumerate(to_ai_orig_indices):
-                                d = decisions.get(str(sub_i), {"keep": True, "reason": "待终审"})
+                                d = decisions.get(str(sub_i), {"keep": True, "reason": "待终审", "category": "", "sub_category": ""})
                                 keep = bool(d.get("keep", True))
+                                cat = str(d.get("category") or "")
+                                sub_cat = str(d.get("sub_category") or "")
                                 results[orig_idx]["keep"] = keep
                                 results[orig_idx]["stage"] = "BATCH_PASS" if keep else "BATCH_SKIP"
                                 results[orig_idx]["reason"] = d.get("reason", "")
+                                results[orig_idx]["category"] = cat
+                                results[orig_idx]["sub_category"] = sub_cat
                                 if keep:
                                     kept_cnt += 1
+                                else:
+                                    # 将批量预筛淘汰的岗位也写入 decision_logs，确保分类统计覆盖全部筛选过的岗位
+                                    c_obj = cards[orig_idx]
+                                    with state.lock:
+                                        state.db.log_decision(
+                                            job_uid=results[orig_idx]["job_uid"],
+                                            company_name=c_obj.get("company_name", ""),
+                                            job_name=c_obj.get("job_name", ""),
+                                            stage="BATCH_SKIP",
+                                            passed=False,
+                                            ai_score=None,
+                                            reason=d.get("reason", ""),
+                                            category=cat,
+                                            sub_category=sub_cat,
+                                        )
                             print(
                                 f"  ⚡ [批量AI预筛] {len(to_ai_cards)} 张新卡 -> 保留 {kept_cnt} 张进入详情终审 "
                                 f"[{ai_meta['model_used']}, {ai_meta['elapsed_sec']}s]"
