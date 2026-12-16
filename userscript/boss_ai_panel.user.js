@@ -692,6 +692,7 @@
     const coCoolChk = rootEl.querySelector("#bl2-cool-chk");
     const citiesInput = rootEl.querySelector("#bl2-cities-input");
     const modelSel = rootEl.querySelector("#bl2-model-select");
+    const effortSel = rootEl.querySelector("#bl2-effort-select");
 
     if (ta) ta.value = settings.user_prompt || "";
     if (scoreRange) {
@@ -764,6 +765,11 @@
         .join("");
     }
 
+    // 思考程度回填
+    if (effortSel) {
+      effortSel.value = settings.reasoning_effort || "off";
+    }
+
     // 人物肖像回填
     const p = settings.persona || {};
     const setVal = (sel, v) => { const el = rootEl.querySelector(sel); if (el) el.value = v || ""; };
@@ -802,6 +808,7 @@
     const coolOn = rootEl.querySelector("#bl2-cool-chk").checked;
     const allowedCities = [...selectedCities];
     const primaryModel = rootEl.querySelector("#bl2-model-select")?.value || "";
+    const reasoningEffort = rootEl.querySelector("#bl2-effort-select")?.value || "off";
 
     const lo = Math.max(1.2, +(avgGap * 0.75).toFixed(1));
     const hi = Math.max(lo + 1.0, +(avgGap * 1.25).toFixed(1));
@@ -833,6 +840,7 @@
         allowed_cities: allowedCities,
         city_pool: cityPool,
         primary_model: primaryModel,
+        reasoning_effort: reasoningEffort,
         after_greet_delay: [lo, hi],
         daily_limit: dailyLim,
         hourly_limit: hourlyLim,
@@ -1064,8 +1072,15 @@
           </div>
         </div>
         <div class="bl2-top-actions">
-          <select id="bl2-model-select" class="bl2-select" title="实时切换 OpenCode 免费模型（绝不消耗付费套餐）">
+          <select id="bl2-model-select" class="bl2-select" style="max-width:170px;" title="实时切换当前账号支持的模型">
             <option value="deepseek-v4.1-flash-free">🆓 deepseek-v4.1-flash-free</option>
+          </select>
+          <button id="bl2-refresh-models" class="bl2-icon-btn" style="padding:5px 7px;" title="刷新当前账号支持的全部可用模型列表">🔄</button>
+          <select id="bl2-effort-select" class="bl2-select" style="max-width:86px;" title="调整模型思考程度（关=最快，高=更深度推理）">
+            <option value="off">🧠 关</option>
+            <option value="low">🧠 低</option>
+            <option value="medium">🧠 中</option>
+            <option value="high">🧠 高</option>
           </select>
           <button id="bl2-layout-toggle" class="bl2-icon-btn" title="一键放大/还原悬浮窗尺寸">⤢ 放大窗</button>
           <button id="bl2-collapse-btn" class="bl2-icon-btn" title="最小化为可拖拽悬浮胶囊 (Alt+B)">—</button>
@@ -1394,9 +1409,36 @@
       showToast("🚀 已切换为【正式自动打招呼】模式");
     };
 
-    // 顶栏免费模型快捷切换（立即热生效）
+    // 顶栏模型 & 思考程度快捷切换（立即热生效）
     rootEl.querySelector("#bl2-model-select").onchange = () => {
       saveAllSettings();
+    };
+    rootEl.querySelector("#bl2-effort-select").onchange = () => {
+      saveAllSettings();
+    };
+    rootEl.querySelector("#bl2-refresh-models").onclick = async () => {
+      const btn = rootEl.querySelector("#bl2-refresh-models");
+      btn.disabled = true;
+      btn.textContent = "⏳";
+      try {
+        const res = await apiRequest("GET", "/api/models?refresh=1", null, 20000);
+        if (res && res.ok && Array.isArray(res.models)) {
+          if (serverInfo?.settings) {
+            serverInfo.settings.available_models = res.models;
+            serverInfo.settings.primary_model = res.primary_model || res.models[0];
+            serverInfo.settings.reasoning_effort = res.reasoning_effort || "off";
+            serverInfo.settings.llm_mode = res.llm_mode || serverInfo.settings.llm_mode;
+            serverInfo.settings.llm_provider_label = res.llm_provider_label || serverInfo.settings.llm_provider_label;
+            populateSettingsForm(serverInfo.settings);
+          }
+          showToast(`✅ 已拉取当前账号全部可用模型：共 ${res.models.length} 个`);
+        }
+      } catch (e) {
+        showToast(`⚠️ 刷新模型列表失败: ${e?.message || e}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄";
+      }
     };
 
     // 自定义添加意向岗位

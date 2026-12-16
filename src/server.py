@@ -129,7 +129,8 @@ class LocalAgentState:
             "llm_mode": self.llm.mode,
             "llm_provider_label": self.llm.provider_label,
             "primary_model": self.llm.models[0] if self.llm.models else str(llm_cfg.get("primary_model", "deepseek-v4.1-flash-free")),
-            "available_models": list(self.llm.models),
+            "available_models": list(self.llm._discovered_models) if self.llm._discovered_models else list(self.llm.models),
+            "reasoning_effort": self.llm.reasoning_effort,
             # 去重与冷却
             "enable_history_dedup": bool(dd.get("enable_history_dedup", True)),
             "enable_company_cooldown": bool(dd.get("enable_company_cooldown", True)),
@@ -196,6 +197,11 @@ class LocalAgentState:
             hf["allowed_cities"] = [str(x).strip() for x in patch["allowed_cities"] if str(x).strip()]
         if "city_pool" in patch and isinstance(patch["city_pool"], list):
             hf["city_pool"] = [str(x).strip() for x in patch["city_pool"] if str(x).strip()]
+
+        # 思考程度实时热切换（off / low / medium / high）
+        if "reasoning_effort" in patch and patch["reasoning_effort"] is not None:
+            eff = self.llm.set_reasoning_effort(str(patch["reasoning_effort"]))
+            llm_cfg["reasoning_effort"] = eff
 
         # 模型实时热切换（兼容直连 API、Antigravity CLI 与 OpenCode 模式）
         if "primary_model" in patch and patch["primary_model"]:
@@ -337,6 +343,9 @@ def run_local_server(
 
         with FreeOpenCodeClient(cfg["llm"]) as llm:
             state = LocalAgentState(cfg, cfg_file, db, llm, risk_guard)
+            # 后台预热拉取当前账号真实支持的全部模型，不阻塞启动
+            if llm.enabled:
+                threading.Thread(target=lambda: llm.discover_account_models(force=True), daemon=True).start()
 
             class Handler(BaseHTTPRequestHandler):
                 def log_message(self, format: str, *args: Any) -> None:
@@ -394,6 +403,24 @@ def run_local_server(
                     if route == "/api/settings":
                         with state.lock:
                             self._send_json(200, {"ok": True, "settings": state.get_public_settings()})
+                        return
+
+                    if route == "/api/models":
+                        force = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                        models = state.llm.discover_account_models(force=force)
+                        with state.lock:
+                            primary = state.llm.models[0] if state.llm.models else (models[0] if models else "")
+                            self._send_json(
+                                200,
+                                {
+                                    "ok": True,
+                                    "models": models,
+                                    "primary_model": primary,
+                                    "reasoning_effort": state.llm.reasoning_effort,
+                                    "llm_mode": state.llm.mode,
+                                    "llm_provider_label": state.llm.provider_label,
+                                },
+                            )
                         return
 
                     if route == "/api/recent_records":

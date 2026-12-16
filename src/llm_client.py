@@ -195,6 +195,8 @@ class FreeOpenCodeClient:
         self.min_ai_score: int = int(llm_cfg.get("min_ai_score", 70))
         self.timeout_seconds: float = float(llm_cfg.get("timeout_seconds", 35))
         self.startup_timeout: float = float(llm_cfg.get("serve_startup_timeout", 20))
+        effort = str(llm_cfg.get("reasoning_effort") or "off").strip().lower()
+        self.reasoning_effort: str = effort if effort in ("off", "low", "medium", "high") else "off"
 
         # Direct API config
         api_cfg = llm_cfg.get("api") or {}
@@ -254,9 +256,98 @@ class FreeOpenCodeClient:
         self._session_id: str | None = None
         self._session_turn_count: int = 0
         self._json_mode_supported: bool = True
+        self._reasoning_param_supported: bool = True
         self._agy_bin: str = ""
         self._agy_conversation_id: str | None = None
         self._agy_turn_count: int = 0
+        self._discovered_models: list[str] | None = None
+
+    def set_reasoning_effort(self, effort: str) -> str:
+        val = (effort or "off").strip().lower()
+        if val not in ("off", "low", "medium", "high"):
+            val = "off"
+        self.reasoning_effort = val
+        # Reset stateful session/conversation so new effort takes effect cleanly
+        self._session_id = None
+        self._agy_conversation_id = None
+        self._agy_turn_count = 0
+        return self.reasoning_effort
+
+    def discover_account_models(self, force: bool = False) -> list[str]:
+        """Dynamically discover all models available to the current account/provider."""
+        if self._discovered_models is not None and not force:
+            # Keep active primary model first
+            primary = self.models[0] if self.models else ""
+            if primary:
+                return [primary] + [m for m in self._discovered_models if m != primary]
+            return list(self._discovered_models)
+
+        found: list[str] = []
+        try:
+            if self.mode == "opencode":
+                proc = subprocess.run(
+                    ["opencode", "models"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                prefix = f"{self.provider_id}/"
+                for line in (proc.stdout or "").splitlines():
+                    s = line.strip()
+                    if s.startswith(prefix):
+                        mid = s[len(prefix) :].strip()
+                        if self.strict_free_only and not mid.endswith("-free"):
+                            continue
+                        if mid and mid not in found:
+                            found.append(mid)
+            elif self.mode == "agy":
+                agy_bin = self._agy_bin or shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
+                if os.path.exists(agy_bin):
+                    proc = subprocess.run(
+                        [agy_bin, "models"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    # Clean ANSI/carriage-return spinner output
+                    raw_out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", proc.stdout or "")
+                    for line in raw_out.replace("\r", "\n").splitlines():
+                        s = line.strip()
+                        if not s or s.startswith("Fetching") or "Fetching available models" in s:
+                            continue
+                        token = s.split()[0].strip()
+                        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{2,}", token) and token not in found:
+                            found.append(token)
+            elif self.mode == "api":
+                client = self._client or _build_remote_httpx_client(self.api_base_url, 6.0)
+                close_after = self._client is None
+                try:
+                    headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+                    base = self.api_base_url.rstrip("/")
+                    if base.endswith("/chat/completions"):
+                        base = base[: -len("/chat/completions")]
+                    resp = client.get(f"{base}/models", headers=headers, timeout=6.0)
+                    if resp.status_code == 200:
+                        payload = resp.json()
+                        items = payload.get("data") if isinstance(payload, dict) else payload
+                        if isinstance(items, list):
+                            for it in items:
+                                mid = str((it.get("id") if isinstance(it, dict) else it) or "").strip()
+                                if mid and mid not in found:
+                                    found.append(mid)
+                finally:
+                    if close_after:
+                        client.close()
+        except Exception:
+            found = []
+
+        # Merge: active/configured models first, then newly discovered account models
+        merged: list[str] = []
+        for m in list(self.models) + found:
+            if m and m not in merged:
+                merged.append(m)
+        self._discovered_models = merged
+        return list(merged)
 
     def set_primary_model(self, model_id: str) -> list[str]:
         m = model_id.strip()
@@ -274,6 +365,8 @@ class FreeOpenCodeClient:
         else:
             self.api_models = [m] + [x for x in self.api_models if x != m]
             self.models = list(self.api_models)
+        if self._discovered_models is not None:
+            self._discovered_models = [m] + [x for x in self._discovered_models if x != m]
         return self.models
 
     def _validate_free_guardrail(self) -> None:
@@ -406,7 +499,9 @@ class FreeOpenCodeClient:
                     "temperature": 0.1,
                 }
                 if self.api_preset == "agnes":
-                    body["chat_template_kwargs"] = {"enable_thinking": False}
+                    body["chat_template_kwargs"] = {"enable_thinking": self.reasoning_effort != "off"}
+                elif self.reasoning_effort in ("low", "medium", "high") and self._reasoning_param_supported:
+                    body["reasoning_effort"] = self.reasoning_effort
                 if self._json_mode_supported:
                     body["response_format"] = {"type": "json_object"}
 
@@ -414,10 +509,14 @@ class FreeOpenCodeClient:
                 backoff_schedule = (2.5, 5.0, 8.0)
                 for attempt in range(len(backoff_schedule) + 1):
                     resp = self._client.post(endpoint, headers=headers, json=body)
-                    if resp.status_code == 400 and self._json_mode_supported:
-                        # Some OpenAI-compatible gateways or older models reject response_format
-                        self._json_mode_supported = False
-                        body.pop("response_format", None)
+                    if resp.status_code == 400 and ("response_format" in body or "reasoning_effort" in body):
+                        # Strip optional params rejected by some OpenAI-compatible gateways/models
+                        if "reasoning_effort" in body:
+                            self._reasoning_param_supported = False
+                            body.pop("reasoning_effort", None)
+                        if "response_format" in body:
+                            self._json_mode_supported = False
+                            body.pop("response_format", None)
                         resp = self._client.post(endpoint, headers=headers, json=body)
                     if resp.status_code == 429 and attempt < len(backoff_schedule):
                         retry_hdr = (resp.headers.get("Retry-After") or "").strip()
@@ -467,14 +566,24 @@ class FreeOpenCodeClient:
             t0 = time.time()
             try:
                 sid = self._ensure_session()
+                payload: dict[str, Any] = {
+                    "model": {"providerID": self.provider_id, "modelID": model_id},
+                    "parts": [{"type": "text", "text": prompt}],
+                }
+                if self.reasoning_effort in ("low", "medium", "high"):
+                    payload["variant"] = self.reasoning_effort
                 resp = self._client.post(
                     f"{self._base_url}/session/{sid}/message",
-                    json={
-                        "model": {"providerID": self.provider_id, "modelID": model_id},
-                        "parts": [{"type": "text", "text": prompt}],
-                    },
+                    json=payload,
                     timeout=min(per_req_timeout, remaining),
                 )
+                if resp.status_code == 400 and "variant" in payload:
+                    payload.pop("variant", None)
+                    resp = self._client.post(
+                        f"{self._base_url}/session/{sid}/message",
+                        json=payload,
+                        timeout=min(per_req_timeout, remaining),
+                    )
                 resp.raise_for_status()
                 data = resp.json()
                 info = data.get("info", {})
@@ -500,9 +609,11 @@ class FreeOpenCodeClient:
         for model_id in self.models[:2]:
             t0 = time.time()
             try:
+                agy_effort = self.reasoning_effort if self.reasoning_effort in ("low", "medium", "high") else "low"
                 cmd = [
                     self._agy_bin,
                     "--model", model_id,
+                    "--effort", agy_effort,
                     "--disable-slash-commands",
                     "--output-format", "json",
                     "--print-timeout", f"{timeout_sec}s",
