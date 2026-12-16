@@ -685,6 +685,8 @@
     const greetGapVal = rootEl.querySelector("#bl2-greet-gap-val");
     const dailyLim = rootEl.querySelector("#bl2-daily-lim");
     const dailyLimVal = rootEl.querySelector("#bl2-daily-lim-val");
+    const hourlyLim = rootEl.querySelector("#bl2-hourly-lim");
+    const hourlyLimVal = rootEl.querySelector("#bl2-hourly-lim-val");
     const sessLim = rootEl.querySelector("#bl2-sess-lim");
     const sessLimVal = rootEl.querySelector("#bl2-sess-lim-val");
     const coCoolChk = rootEl.querySelector("#bl2-cool-chk");
@@ -709,6 +711,10 @@
     if (dailyLim) {
       dailyLim.value = settings.daily_limit ?? 80;
       dailyLimVal.textContent = `${dailyLim.value} 次/天`;
+    }
+    if (hourlyLim) {
+      hourlyLim.value = settings.hourly_limit ?? 40;
+      hourlyLimVal.textContent = `${hourlyLim.value} 次/小时`;
     }
     if (sessLim) {
       sessLim.value = settings.session_limit ?? 50;
@@ -790,6 +796,7 @@
     const batchSz = parseInt(rootEl.querySelector("#bl2-batch-size").value, 10);
     const avgGap = parseFloat(rootEl.querySelector("#bl2-greet-gap").value);
     const dailyLim = parseInt(rootEl.querySelector("#bl2-daily-lim").value, 10);
+    const hourlyLim = parseInt(rootEl.querySelector("#bl2-hourly-lim").value, 10);
     const sessLim = parseInt(rootEl.querySelector("#bl2-sess-lim").value, 10);
     const coolOn = rootEl.querySelector("#bl2-cool-chk").checked;
     const allowedCities = [...selectedCities];
@@ -827,6 +834,7 @@
         primary_model: primaryModel,
         after_greet_delay: [lo, hi],
         daily_limit: dailyLim,
+        hourly_limit: hourlyLim,
         session_limit: sessLim,
         enable_company_cooldown: coolOn,
       });
@@ -1245,13 +1253,19 @@
               <span style="font-size:12.5px;color:#334155;font-weight:600;">每日打招呼安全上限</span>
               <b id="bl2-daily-lim-val" style="font-size:13px;color:#008f8e;">80 次/天</b>
             </div>
-            <input id="bl2-daily-lim" type="range" min="20" max="150" step="5" value="80" class="bl2-range" />
+            <input id="bl2-daily-lim" type="range" min="20" max="300" step="5" value="80" class="bl2-range" />
+
+            <div class="bl2-field-row">
+              <span style="font-size:12.5px;color:#334155;font-weight:600;">每小时打招呼上限</span>
+              <b id="bl2-hourly-lim-val" style="font-size:13px;color:#008f8e;">40 次/小时</b>
+            </div>
+            <input id="bl2-hourly-lim" type="range" min="10" max="300" step="5" value="40" class="bl2-range" />
 
             <div class="bl2-field-row">
               <span style="font-size:12.5px;color:#334155;font-weight:600;">单次启动打招呼上限</span>
               <b id="bl2-sess-lim-val" style="font-size:13px;color:#008f8e;">50 次</b>
             </div>
-            <input id="bl2-sess-lim" type="range" min="10" max="120" step="5" value="50" class="bl2-range" />
+            <input id="bl2-sess-lim" type="range" min="10" max="300" step="5" value="50" class="bl2-range" />
 
             <label class="bl2-field-row" style="cursor:pointer;">
               <div>
@@ -1490,6 +1504,7 @@
     bindRange("#bl2-batch-size", "#bl2-batch-size-val", (v) => `${v} 个/批`);
     bindRange("#bl2-greet-gap", "#bl2-greet-gap-val", (v) => `约 ${parseFloat(v).toFixed(1)} 秒`);
     bindRange("#bl2-daily-lim", "#bl2-daily-lim-val", (v) => `${v} 次/天`);
+    bindRange("#bl2-hourly-lim", "#bl2-hourly-lim-val", (v) => `${v} 次/小时`);
     bindRange("#bl2-sess-lim", "#bl2-sess-lim-val", (v) => `${v} 次`);
 
     // 速度预设档位
