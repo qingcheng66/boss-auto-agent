@@ -75,6 +75,12 @@ class LocalAgentState:
         persona_block = self.format_persona_block().strip()
         if persona_block:
             sections.append(f"【候选人真实人物肖像】\n{persona_block}")
+        hf = self.cfg.get("hard_filters", {})
+        t_roles = [str(x).strip() for x in (hf.get("target_roles") or []) if str(x).strip()]
+        if not t_roles and hf.get("target_role"):
+            t_roles = [str(hf["target_role"]).strip()]
+        if t_roles:
+            sections.append("【用户当前勾选的意向岗位】\n" + "、".join(t_roles))
         user_prompt = self.get_user_prompt().strip()
         if user_prompt:
             sections.append(f"【用户总体选岗要求】\n{user_prompt}")
@@ -90,6 +96,9 @@ class LocalAgentState:
         dd = self.cfg.setdefault("dedup", {})
         rc = self.cfg.setdefault("risk_control", {})
         llm_cfg = self.cfg.setdefault("llm", {})
+        t_roles = [str(x).strip() for x in (hf.get("target_roles") or []) if str(x).strip()]
+        if not t_roles and hf.get("target_role"):
+            t_roles = [str(hf["target_role"]).strip()]
         return {
             "user_prompt": self.get_user_prompt(),
             "persona": self.get_persona(),
@@ -98,8 +107,9 @@ class LocalAgentState:
             "min_ai_score": int(ps.get("min_ai_score", 70)),
             "enable_batch_precheck": bool(ps.get("enable_batch_precheck", True)),
             "batch_size": int(ps.get("batch_size", 8)),
-            # 硬性门槛 & 意向岗位
-            "target_role": str(hf.get("target_role", "")).strip(),
+            # 硬性门槛 & 意向岗位（支持多选）
+            "target_roles": t_roles,
+            "target_role": t_roles[0] if t_roles else "",
             "role_pool": list(
                 hf.get(
                     "role_pool",
@@ -159,9 +169,15 @@ class LocalAgentState:
         if "batch_size" in patch:
             ps["batch_size"] = max(3, min(20, int(patch["batch_size"])))
 
-        # 硬性门槛 & 意向岗位更新
-        if "target_role" in patch:
-            hf["target_role"] = str(patch["target_role"] or "").strip()
+        # 硬性门槛 & 意向岗位更新（兼容多选）
+        if "target_roles" in patch and isinstance(patch["target_roles"], list):
+            roles_clean = [str(x).strip() for x in patch["target_roles"] if str(x).strip()]
+            hf["target_roles"] = roles_clean
+            hf["target_role"] = roles_clean[0] if roles_clean else ""
+        elif "target_role" in patch:
+            single = str(patch["target_role"] or "").strip()
+            hf["target_role"] = single
+            hf["target_roles"] = [single] if single else []
         if "role_pool" in patch and isinstance(patch["role_pool"], list):
             hf["role_pool"] = [str(x).strip() for x in patch["role_pool"] if str(x).strip()]
         if "category_notes" in patch and isinstance(patch["category_notes"], dict):

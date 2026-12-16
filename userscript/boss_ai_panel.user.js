@@ -508,18 +508,22 @@
     return null;
   }
 
-  function syncBossNativeFilters(forceReload = false) {
+  function syncBossNativeFilters(forceReload = false, roleOverride = null) {
     // 仅在职位列表页生效（/web/geek/jobs 或 /web/geek/job）
     if (!/\/web\/geek\/jobs?/.test(location.pathname)) return false;
 
     const url = new URL(location.href);
     let changed = false;
 
-    // 0. 同步意向岗位到 BOSS 搜索词 (?query=...)
+    // 0. 同步意向岗位到 BOSS 搜索词 (?query=...)，多选时优先保留当前已选中的岗位，否则跳第 1 个
+    const rolesArr = [...selectedTargetRoles];
     const curQuery = url.searchParams.get("query") || "";
-    if (selectedTargetRole) {
-      if (curQuery !== selectedTargetRole) {
-        url.searchParams.set("query", selectedTargetRole);
+    const desiredRole = roleOverride !== null
+      ? roleOverride
+      : (rolesArr.includes(curQuery) ? curQuery : (rolesArr[0] || ""));
+    if (desiredRole) {
+      if (curQuery !== desiredRole) {
+        url.searchParams.set("query", desiredRole);
         changed = true;
       }
     } else if (forceReload && curQuery) {
@@ -594,7 +598,7 @@
   }
 
   const EXP_OPTIONS = ["不限", "在校/应届", "经验不限", "1年以内", "1-3年", "3-5年"];
-  let selectedTargetRole = "";
+  let selectedTargetRoles = new Set(); // 空集合表示不限关键词；支持多选自动轮换
   let rolePool = ["Java开发", "后端开发", "Python开发", "AI应用开发", "数据开发", "全栈开发", "测试开发"];
   let selectedJobType = "fulltime";
   let selectedExperiences = new Set(["在校/应届", "经验不限", "1年以内", "1-3年"]);
@@ -608,20 +612,21 @@
     box.innerHTML = "";
 
     const anyBtn = document.createElement("button");
-    anyBtn.className = "bl2-chip" + (!selectedTargetRole ? " selected" : "");
+    anyBtn.className = "bl2-chip" + (selectedTargetRoles.size === 0 ? " selected" : "");
     anyBtn.textContent = "不限关键词";
     anyBtn.onclick = () => {
-      selectedTargetRole = "";
+      selectedTargetRoles.clear();
       renderRoleChips();
     };
     box.appendChild(anyBtn);
 
     for (const r of rolePool) {
       const b = document.createElement("button");
-      b.className = "bl2-chip" + (selectedTargetRole === r ? " selected" : "");
+      b.className = "bl2-chip" + (selectedTargetRoles.has(r) ? " selected" : "");
       b.textContent = r;
       b.onclick = () => {
-        selectedTargetRole = selectedTargetRole === r ? "" : r;
+        if (selectedTargetRoles.has(r)) selectedTargetRoles.delete(r);
+        else selectedTargetRoles.add(r);
         renderRoleChips();
       };
       box.appendChild(b);
@@ -711,14 +716,17 @@
     }
     if (coCoolChk) coCoolChk.checked = settings.enable_company_cooldown !== false;
 
-    // 硬性门槛 & 意向岗位回填
-    selectedTargetRole = settings.target_role || "";
+    // 硬性门槛 & 意向岗位回填（多选）
+    const rList = Array.isArray(settings.target_roles)
+      ? settings.target_roles
+      : (settings.target_role ? [settings.target_role] : []);
     if (Array.isArray(settings.role_pool) && settings.role_pool.length) {
       rolePool = [...settings.role_pool];
     }
-    if (selectedTargetRole && !rolePool.includes(selectedTargetRole)) {
-      rolePool.push(selectedTargetRole);
+    for (const r of rList) {
+      if (r && !rolePool.includes(r)) rolePool.push(r);
     }
+    selectedTargetRoles = new Set(rList.filter(Boolean));
     selectedJobType = settings.job_type || "all";
     const exps = Array.isArray(settings.allowed_experience) && settings.allowed_experience.length
       ? settings.allowed_experience
@@ -762,7 +770,7 @@
       const expStr = [...selectedExperiences].join("/");
       const cityStr = (settings.allowed_cities || []).length ? (settings.allowed_cities || []).join("/") : "不限地区";
       const personaTag = settings.persona_active ? "👤肖像已生效 · " : "";
-      const roleTag = selectedTargetRole ? `🎯${selectedTargetRole} · ` : "";
+      const roleTag = selectedTargetRoles.size ? `🎯${[...selectedTargetRoles].join("/")} · ` : "";
       ppBody.textContent = `${personaTag}${roleTag}[硬门槛: ${jtMap[selectedJobType] || "不限"} · ${expStr} · ${cityStr}] ` +
         (settings.user_prompt || "未设置选岗要求").replace(/\s+/g, " ").trim();
     }
@@ -804,7 +812,7 @@
         min_ai_score: minScore,
         enable_batch_precheck: batchOn,
         batch_size: batchSz,
-        target_role: selectedTargetRole,
+        target_roles: [...selectedTargetRoles],
         role_pool: rolePool,
         job_type: selectedJobType,
         allowed_experience: [...selectedExperiences],
@@ -1132,7 +1140,7 @@
           <div class="bl2-group-card">
             <div style="font-size:13px;font-weight:700;color:#0f172a;">① 意向岗位 & 硬性门槛（同步 BOSS 搜索 + 0ms 拦截）</div>
             <div>
-              <div style="font-size:12px;font-weight:600;color:#475569;margin-bottom:5px;">🎯 意向岗位（选中后保存将自动同步到 BOSS 搜索词，告别大杂烩推荐）：</div>
+              <div style="font-size:12px;font-weight:600;color:#475569;margin-bottom:5px;">🎯 意向岗位（支持多选！刷完当前岗位到底部后将自动轮换到下一个意向岗位）：</div>
               <div id="bl2-role-box" class="bl2-chips" style="margin-bottom:6px;"></div>
               <div style="display:flex;gap:6px;">
                 <input id="bl2-role-add-input" class="bl2-input" style="font-size:12px;padding:5px 9px;" placeholder="自定义添加意向岗位（如：Golang开发 / 大模型算法）" />
@@ -1373,10 +1381,10 @@
       const val = (roleAddInp.value || "").trim();
       if (!val) return;
       if (!rolePool.includes(val)) rolePool.push(val);
-      selectedTargetRole = val;
+      selectedTargetRoles.add(val);
       roleAddInp.value = "";
       renderRoleChips();
-      showToast(`🎯 已添加并选中意向岗位：${val}（点底部保存即可同步 BOSS 搜索）`);
+      showToast(`🎯 已添加并勾选意向岗位：${val}（点底部保存即可同步 BOSS 搜索）`);
     };
     roleAddBtn.onclick = addCustomRole;
     roleAddInp.addEventListener("keydown", (e) => { if (e.key === "Enter") addCustomRole(); });
@@ -1849,7 +1857,26 @@
       if (!freshItems.length) {
         emptyScrolls++;
         if (emptyScrolls >= 5) {
-          await stopPipeline("当前搜索列表已到底部，无更多新职位（可换个关键词或城市继续）", false);
+          // 如果勾选了多个意向岗位，自动轮换到下一个意向岗位并续跑
+          const rolesArr = [...selectedTargetRoles];
+          if (rolesArr.length > 1) {
+            const curQ = new URL(location.href).searchParams.get("query") || "";
+            const curIdx = rolesArr.indexOf(curQ);
+            const nextIdx = curIdx >= 0 ? curIdx + 1 : 1;
+            if (nextIdx < rolesArr.length) {
+              const nextRole = rolesArr[nextIdx];
+              sessionStorage.setItem("bl2_auto_resume", "1");
+              addDecisionCard({
+                title: `🔄 自动轮换下一个意向岗位：${nextRole}`,
+                badge: `${nextIdx + 1}/${rolesArr.length}`,
+                desc: `当前岗位列表已到底部，正在自动切换 BOSS 搜索词为「${nextRole}」并继续运行...`,
+                category: "warn",
+              });
+              syncBossNativeFilters(true, nextRole);
+              return;
+            }
+          }
+          await stopPipeline("当前所有意向岗位列表均已到底部，本次任务完成", false);
           return;
         }
         setLiveStatus(`📜 正在向下滚动加载更多职位（第 ${emptyScrolls}/5 次）...`);
@@ -2103,6 +2130,16 @@
             desc: "可在「✍️ 选岗要求」随时用自然语言修改筛选标准，按 Alt+B 一键收起/展开面板。",
             category: "ok",
           });
+          // 若是刚自动轮换了下一个意向岗位，页面加载后自动续跑
+          if (sessionStorage.getItem("bl2_auto_resume") === "1") {
+            sessionStorage.removeItem("bl2_auto_resume");
+            setTimeout(() => {
+              if (!isRunning && rootEl) {
+                const runBtn = rootEl.querySelector("#bl2-run-btn");
+                if (runBtn) runBtn.click();
+              }
+            }, 1500);
+          }
         }
         return;
       }
