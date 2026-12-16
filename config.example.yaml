@@ -67,7 +67,6 @@ llm:
     - deepseek-v4.1-flash-free
     - nemotron-3.5-lightning-free
     - hy4-flash-free
-    - mimo-v2.6-flash-free
   # ---- 模式 B：直连大模型 API（mode=api 时生效，启动时也可在终端向导自动生成） ----
   api:
     preset: deepseek        # deepseek | siliconflow | zhipu | dashscope | moonshot | ark | gemini | openai | ollama | custom
@@ -78,7 +77,7 @@ llm:
     models:
       - deepseek-chat
       - deepseek-reasoner
-  timeout_seconds: 25
+  timeout_seconds: 14
   serve_startup_timeout: 20
 
 risk_control:
@@ -91,8 +90,8 @@ risk_control:
     - 今日活跃
     - 本周活跃
     - 本月活跃
-  read_jd_delay: [1.8, 3.2]
-  after_greet_delay: [2.8, 5.2]
+  read_jd_delay: [1.0, 1.8]
+  after_greet_delay: [1.8, 3.2]
   skip_delay: [0.3, 0.7]
   break_every_n: [18, 25]
   break_duration_sec: [30, 60]

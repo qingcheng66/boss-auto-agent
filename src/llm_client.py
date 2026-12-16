@@ -171,7 +171,9 @@ class FreeOpenCodeClient:
             self.api_models = [api_primary]
 
         # OpenCode free models config
-        self.opencode_models: list[str] = list(llm_cfg.get("models", ["deepseek-v4.1-flash-free"]))
+        self.opencode_models: list[str] = list(
+            llm_cfg.get("models", ["deepseek-v4.1-flash-free", "nemotron-3.5-lightning-free", "hy4-flash-free"])
+        )
         oc_primary = str(llm_cfg.get("primary_model") or "").strip()
         if oc_primary and oc_primary in self.opencode_models:
             self.opencode_models = [oc_primary] + [m for m in self.opencode_models if m != oc_primary]
@@ -368,7 +370,13 @@ class FreeOpenCodeClient:
     def _call_opencode_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
         assert self._client is not None, "请先调用 start() 或使用 with 上下文"
         last_err: Exception | None = None
-        for model_id in self.models:
+        # Cap per-call timeout & total retry budget so slow free models never cascade past frontend timeout
+        per_req_timeout = min(self.timeout_seconds, 14.0)
+        total_deadline = time.time() + 24.0
+        for model_id in self.models[:2]:
+            remaining = total_deadline - time.time()
+            if remaining < 3.0:
+                break
             t0 = time.time()
             try:
                 sid = self._ensure_session()
@@ -378,6 +386,7 @@ class FreeOpenCodeClient:
                         "model": {"providerID": self.provider_id, "modelID": model_id},
                         "parts": [{"type": "text", "text": prompt}],
                     },
+                    timeout=min(per_req_timeout, remaining),
                 )
                 resp.raise_for_status()
                 data = resp.json()
@@ -394,7 +403,7 @@ class FreeOpenCodeClient:
                 last_err = e
                 self._session_id = None
                 continue
-        raise RuntimeError(f"所有免费模型调用失败: {last_err}")
+        raise RuntimeError(f"免费模型响应超时或失败: {last_err}")
 
     def _call_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
         if self.mode == "api":
@@ -494,7 +503,7 @@ class FreeOpenCodeClient:
             f"地点：{job.get('location', '')}\n"
             f"经验/学历：{job.get('experience', '')} / {job.get('education', '')}\n"
             f"招聘者状态：{job.get('active_status', '')}\n"
-            f"JD 详情：\n{(job.get('jd_text') or '')[:1600]}"
+            f"JD 详情：\n{(job.get('jd_text') or '')[:1000]}"
         )
 
         try:

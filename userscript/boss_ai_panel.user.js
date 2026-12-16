@@ -1714,21 +1714,34 @@
   }
 
   async function dismissModal() {
-    const deadline = Date.now() + 6000;
+    const deadline = Date.now() + 2600;
     while (Date.now() < deadline) {
       const stayBtn = findStayButton();
       if (stayBtn) {
-        await sleep(randRange(350, 750));
+        await sleep(randRange(160, 320));
         stayBtn.click();
-        await sleep(randRange(450, 850));
+        await sleep(randRange(180, 300));
         if (!findStayButton()) return;
         const closeIcon = document.querySelector(".greet-boss-dialog .icon-close, .dialog-wrap .icon-close, .boss-popup__close");
         if (closeIcon) closeIcon.click();
-        await sleep(350);
+        await sleep(200);
         return;
       }
-      await sleep(250);
+      await sleep(120);
     }
+  }
+
+  async function waitForDetailReady(prevJd, maxWaitMs = 1250) {
+    const deadline = Date.now() + maxWaitMs;
+    await sleep(220);
+    while (Date.now() < deadline) {
+      const cur = extractDetail();
+      if (cur.jd_text && cur.jd_text !== prevJd && cur.chat_btn_text) {
+        return cur;
+      }
+      await sleep(100);
+    }
+    return extractDetail();
   }
 
   function decodeBossSalary(str) {
@@ -1984,12 +1997,11 @@
             await sleep(400);
           }
 
+          const prevJd = extractDetail().jd_text;
           cand.domCard.scrollIntoView({ behavior: "smooth", block: "center" });
-          await sleep(randRange(260, 520));
+          await sleep(randRange(140, 260));
           cand.domCard.click();
-          await sleep(randRange(950, 1550));
-
-          const detail = extractDetail();
+          const detail = await waitForDetailReady(prevJd, 1250);
           if (detail.chat_btn_text !== "立即沟通") {
             addDecisionCard({
               title: `${cand.info.company_name} · ${cand.info.job_name}`,
@@ -2037,18 +2049,16 @@
               desc: `${catTag}${cand.info.salary} ｜ ${evalRes.reason} (${evalRes.elapsed_sec}s)`,
               category: "ai",
             });
-            await sleep(randRange(300, 650));
+            await sleep(randRange(140, 280));
             continue;
           }
 
           // AI 推理本身耗时已充当阅读时间，仅在推理极快时补足最低阅读停顿
-          const readDelay = (serverInfo?.settings?.read_jd_delay) || [1.8, 3.2];
+          const readDelay = (serverInfo?.settings?.read_jd_delay) || [1.0, 1.8];
           const minReadMs = randRange(readDelay[0] * 1000, readDelay[1] * 1000);
           const spentMs = (evalRes.elapsed_sec || 0) * 1000;
-          if (minReadMs - spentMs > 250) {
+          if (minReadMs - spentMs > 200) {
             await sleep(minReadMs - spentMs);
-          } else {
-            await sleep(randRange(350, 700));
           }
 
           if (isDryRun) {
@@ -2115,7 +2125,7 @@
       }
 
       scrollJobList();
-      await sleep(randRange(1400, 2200));
+      await sleep(randRange(850, 1350));
     }
   }
 
