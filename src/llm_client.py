@@ -15,6 +15,17 @@ from urllib.parse import urlparse
 import httpx
 
 
+# OpenCode Go 套餐推荐极速模型列表（按实测延迟从快到慢排序）
+OPENCODE_GO_MODELS: list[str] = [
+    "minimax-m3.1-flash",
+    "claude-haiku-5-5",
+    "qwen3.8-flash",
+    "deepseek-v4.1-flash-fast",
+    "glm-5.3-flash",
+    "gemini-4-argon",
+]
+
+
 # 主流大模型 OpenAI 兼容 API 预设
 API_PRESETS: dict[str, dict[str, Any]] = {
     "deepseek": {
@@ -186,6 +197,9 @@ class FreeOpenCodeClient:
                 raise ValueError("直连 API 模式下必须配置 api.model")
             self.models: list[str] = list(self.api_models)
             self.provider_label: str = f"直连 API · {self.api_provider_name}"
+        elif self.provider_id == "opencode-go" and not self.strict_free_only:
+            self.models = list(self.opencode_models)
+            self.provider_label = "OpenCode Go 套餐（极速通道）"
         else:
             self.models = list(self.opencode_models)
             self.provider_label = "本地 Agent · OpenCode 免费模型"

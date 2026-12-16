@@ -320,6 +320,10 @@ def run_local_server(
                     f"🚀 正在启动直连大模型 API 模式：{api_cfg.get('provider_name') or api_cfg.get('preset')} "
                     f"/ {api_cfg.get('model')}（无需启动 OpenCode 子进程）..."
                 )
+            elif str(cfg["llm"].get("provider_id") or "opencode") == "opencode-go" and not bool(cfg["llm"].get("strict_free_only", True)):
+                print(
+                    f"🚀 正在启动 opencode serve（OpenCode Go 套餐极速通道 · {cfg['llm'].get('primary_model')}）..."
+                )
             else:
                 print("🚀 正在启动临时 opencode serve（极速免费模型，零 Go 套餐消耗）...")
 

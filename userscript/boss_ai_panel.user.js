@@ -742,15 +742,16 @@
     selectedCities = new Set(allowedC);
     refreshHardFilterUI();
 
-    // 模型下拉框回填（兼容直连 API 与 OpenCode 免费模式）
+    // 模型下拉框回填（兼容直连 API、OpenCode Go 套餐与免费模式）
     if (modelSel) {
       const isApi = settings.llm_mode === "api";
-      const prefix = isApi ? "⚡" : "🆓";
+      const isGo = !isApi && String(settings.llm_provider_label || "").includes("Go");
+      const prefix = isApi ? "⚡" : (isGo ? "🚀" : "🆓");
       const avail = settings.available_models || ["deepseek-v4.1-flash-free", "nemotron-3.5-lightning-free", "hy4-flash-free"];
       const primary = settings.primary_model || avail[0];
       modelSel.title = isApi
         ? `实时切换当前 API 平台模型（${settings.llm_provider_label || "直连 API"}）`
-        : "实时切换 OpenCode 免费模型（绝不消耗付费套餐）";
+        : (isGo ? "实时切换 OpenCode Go 套餐极速模型" : "实时切换 OpenCode 免费模型（绝不消耗付费套餐）");
       modelSel.innerHTML = avail
         .map((m) => `<option value="${m}" ${m === primary ? "selected" : ""}>${prefix} ${m}</option>`)
         .join("");
@@ -963,8 +964,8 @@
     if (sub) {
       if (!info.llm_enabled) {
         sub.textContent = "未启用 AI（仅历史去重模式）";
-      } else if (info.llm_mode === "api") {
-        sub.textContent = `${info.llm_provider_label || "直连 API"} · ${(info.models || [])[0] || ""}`;
+      } else if (info.llm_mode === "api" || String(info.llm_provider_label || "").includes("Go")) {
+        sub.textContent = `${info.llm_provider_label || "极速模型"} · ${(info.models || [])[0] || ""}`;
       } else {
         sub.textContent = `本地 Agent 免费模型 (${(info.models || [])[0] || "free"}) · 零套餐消耗`;
       }

@@ -12,7 +12,7 @@ from src.boss_runner import BossAutoRunner
 from src.db import Database
 from src.filter_engine import FilterEngine
 from src.import_history import import_scriptcat_records
-from src.llm_client import API_PRESETS, FreeOpenCodeClient
+from src.llm_client import API_PRESETS, OPENCODE_GO_MODELS, FreeOpenCodeClient
 from src.risk_guard import RiskGuard
 from src.server import run_local_server
 
@@ -52,8 +52,11 @@ def _describe_current_llm(cfg: dict[str, Any]) -> str:
         pname = str(api_cfg.get("provider_name") or API_PRESETS.get(preset, {}).get("name") or preset)
         model = str(api_cfg.get("model") or "")
         return f"直连 API · {pname} / {model}"
+    provider_id = str(llm_cfg.get("provider_id") or "opencode")
     model = str(llm_cfg.get("primary_model") or (llm_cfg.get("models") or ["deepseek-v4.1-flash-free"])[0])
-    return f"本地 Agent (OpenCode 免费) · {model}"
+    if provider_id == "opencode-go" and not bool(llm_cfg.get("strict_free_only", True)):
+        return f"OpenCode Go 套餐（极速）· {model}"
+    return f"OpenCode 免费模型 · {model}"
 
 
 def _configure_api_interactive(cfg: dict[str, Any], config_path: Path) -> None:
@@ -176,32 +179,48 @@ def _configure_api_interactive(cfg: dict[str, Any], config_path: Path) -> None:
 
 
 def interactive_select_llm_mode(cfg: dict[str, Any], config_path: Path) -> None:
-    """Interactive terminal prompt on startup: choose OpenCode local agent vs direct LLM API."""
+    """Interactive terminal prompt on startup: choose OpenCode Free / OpenCode Go / Direct API."""
     llm_cfg = cfg.setdefault("llm", {})
     has_saved_api = bool((llm_cfg.get("api") or {}).get("base_url") and (llm_cfg.get("api") or {}).get("model"))
     current_mode = str(llm_cfg.get("mode") or "opencode").strip().lower()
     current_desc = _describe_current_llm(cfg)
 
     print("\n🤖 请选择本次 AI 驱动方式：")
-    if has_saved_api or current_mode == "opencode":
-        print(f"  [1] 沿用上次配置（当前: {current_desc}）  [默认回车]")
-        print("  [2] 启动本地 Agent（OpenCode 免费模型 · 零费用零套餐消耗）")
-        print("  [3] 直连大模型 API（选择平台 + 输入 API Key · 更快更稳）")
-        choice = input("\n请输入数字并按回车 [默认 1]: ").strip() or "1"
-        if choice == "1":
-            if current_mode == "api" and not has_saved_api:
-                _configure_api_interactive(cfg, config_path)
-            return
-        if choice == "2":
-            llm_cfg["mode"] = "opencode"
-            llm_cfg["enabled"] = True
-            save_config(cfg, config_path)
-            return
-        if choice == "3":
+    print(f"  [1] 沿用上次配置（当前: {current_desc}）  [默认回车]")
+    print("  [2] OpenCode 免费模型（零费用 · 零 Go 套餐消耗）")
+    print("  [3] OpenCode Go 套餐（极速通道 · deepseek-v4.1-flash-fast / qwen3.8-flash 等）")
+    print("  [4] 直连大模型 API（选择平台 + 输入 API Key）")
+    choice = input("\n请输入数字并按回车 [默认 1]: ").strip() or "1"
+    if choice == "1":
+        if current_mode == "api" and not has_saved_api:
             _configure_api_interactive(cfg, config_path)
-            return
-        print("ℹ️  未识别选项，默认沿用上次配置。")
         return
+    if choice == "2":
+        llm_cfg["mode"] = "opencode"
+        llm_cfg["provider_id"] = "opencode"
+        llm_cfg["strict_free_only"] = True
+        llm_cfg["primary_model"] = "deepseek-v4.1-flash-free"
+        llm_cfg["models"] = [
+            "deepseek-v4.1-flash-free",
+            "nemotron-3.5-lightning-free",
+            "hy4-flash-free",
+        ]
+        llm_cfg["enabled"] = True
+        save_config(cfg, config_path)
+        return
+    if choice == "3":
+        llm_cfg["mode"] = "opencode"
+        llm_cfg["provider_id"] = "opencode-go"
+        llm_cfg["strict_free_only"] = False
+        llm_cfg["primary_model"] = OPENCODE_GO_MODELS[0]
+        llm_cfg["models"] = list(OPENCODE_GO_MODELS)
+        llm_cfg["enabled"] = True
+        save_config(cfg, config_path)
+        return
+    if choice == "4":
+        _configure_api_interactive(cfg, config_path)
+        return
+    print("ℹ️  未识别选项，默认沿用上次配置。")
 
 
 def cmd_stats(cfg: dict[str, Any]) -> None:
@@ -231,10 +250,7 @@ def cmd_import(cfg: dict[str, Any], json_file: str) -> None:
 
 def cmd_test_ai(cfg: dict[str, Any]) -> None:
     mode = str(cfg.get("llm", {}).get("mode") or "opencode").lower()
-    if mode == "api":
-        print(f"🚀 正在测试直连大模型 API（{_describe_current_llm(cfg)}）...")
-    else:
-        print("🚀 正在临时冷启动 opencode serve --pure（仅使用免费模型，不消耗 Go 套餐）...")
+    print(f"🚀 正在测试 AI 引擎（{_describe_current_llm(cfg)}）...")
     with FreeOpenCodeClient(cfg["llm"]) as llm:
         sample_job = {
             "job_name": "Java 后端开发工程师（应届/1-3年）",
@@ -294,9 +310,9 @@ def main() -> None:
     p_serve.add_argument("--no-ai", action="store_true", help="跳过 L2 AI 打分，仅本地规则")
     p_serve.add_argument(
         "--mode",
-        choices=["opencode", "api"],
+        choices=["opencode", "opencode-go", "api"],
         default=None,
-        help="直接指定 AI 驱动模式：opencode（本地免费 Agent）或 api（直连大模型 API）",
+        help="直接指定 AI 驱动模式：opencode（免费）、opencode-go（Go 套餐极速）或 api（直连大模型 API）",
     )
     p_serve.add_argument("--no-prompt", action="store_true", help="跳过终端交互菜单，直接按 config.yaml 启动")
 
@@ -322,7 +338,15 @@ def main() -> None:
         cmd_test_ai(cfg)
     elif args.command == "serve":
         if not args.no_ai:
-            if args.mode:
+            if args.mode == "opencode-go":
+                llm_cfg = cfg.setdefault("llm", {})
+                llm_cfg["mode"] = "opencode"
+                llm_cfg["provider_id"] = "opencode-go"
+                llm_cfg["strict_free_only"] = False
+                llm_cfg["primary_model"] = OPENCODE_GO_MODELS[0]
+                llm_cfg["models"] = list(OPENCODE_GO_MODELS)
+                save_config(cfg, cfg_path)
+            elif args.mode:
                 cfg.setdefault("llm", {})["mode"] = args.mode
                 if args.mode == "api" and not (cfg["llm"].get("api") or {}).get("base_url"):
                     if sys.stdin.isatty():
