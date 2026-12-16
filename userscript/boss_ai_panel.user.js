@@ -515,6 +515,18 @@
     const url = new URL(location.href);
     let changed = false;
 
+    // 0. 同步意向岗位到 BOSS 搜索词 (?query=...)
+    const curQuery = url.searchParams.get("query") || "";
+    if (selectedTargetRole) {
+      if (curQuery !== selectedTargetRole) {
+        url.searchParams.set("query", selectedTargetRole);
+        changed = true;
+      }
+    } else if (forceReload && curQuery) {
+      url.searchParams.delete("query");
+      changed = true;
+    }
+
     // 1. 同步目标城市
     const cities = [...selectedCities];
     const matchedCity = resolveBossCityCode(cities);
@@ -582,10 +594,39 @@
   }
 
   const EXP_OPTIONS = ["不限", "在校/应届", "经验不限", "1年以内", "1-3年", "3-5年"];
+  let selectedTargetRole = "";
+  let rolePool = ["Java开发", "后端开发", "Python开发", "AI应用开发", "数据开发", "全栈开发", "测试开发"];
   let selectedJobType = "fulltime";
   let selectedExperiences = new Set(["在校/应届", "经验不限", "1年以内", "1-3年"]);
   let cityPool = ["上海", "杭州", "南京", "北京", "深圳", "广州", "苏州", "成都", "武汉", "西安"];
   let selectedCities = new Set(); // 空集合表示「不限地区」
+
+  function renderRoleChips() {
+    if (!rootEl) return;
+    const box = rootEl.querySelector("#bl2-role-box");
+    if (!box) return;
+    box.innerHTML = "";
+
+    const anyBtn = document.createElement("button");
+    anyBtn.className = "bl2-chip" + (!selectedTargetRole ? " selected" : "");
+    anyBtn.textContent = "不限关键词";
+    anyBtn.onclick = () => {
+      selectedTargetRole = "";
+      renderRoleChips();
+    };
+    box.appendChild(anyBtn);
+
+    for (const r of rolePool) {
+      const b = document.createElement("button");
+      b.className = "bl2-chip" + (selectedTargetRole === r ? " selected" : "");
+      b.textContent = r;
+      b.onclick = () => {
+        selectedTargetRole = selectedTargetRole === r ? "" : r;
+        renderRoleChips();
+      };
+      box.appendChild(b);
+    }
+  }
 
   function renderCityChips() {
     if (!rootEl) return;
@@ -623,6 +664,7 @@
     rootEl.querySelectorAll(".bl2-exp-chip").forEach((b) => {
       b.classList.toggle("selected", selectedExperiences.has(b.dataset.exp));
     });
+    renderRoleChips();
     renderCityChips();
   }
 
@@ -669,7 +711,14 @@
     }
     if (coCoolChk) coCoolChk.checked = settings.enable_company_cooldown !== false;
 
-    // 硬性门槛回填
+    // 硬性门槛 & 意向岗位回填
+    selectedTargetRole = settings.target_role || "";
+    if (Array.isArray(settings.role_pool) && settings.role_pool.length) {
+      rolePool = [...settings.role_pool];
+    }
+    if (selectedTargetRole && !rolePool.includes(selectedTargetRole)) {
+      rolePool.push(selectedTargetRole);
+    }
     selectedJobType = settings.job_type || "all";
     const exps = Array.isArray(settings.allowed_experience) && settings.allowed_experience.length
       ? settings.allowed_experience
@@ -713,7 +762,8 @@
       const expStr = [...selectedExperiences].join("/");
       const cityStr = (settings.allowed_cities || []).length ? (settings.allowed_cities || []).join("/") : "不限地区";
       const personaTag = settings.persona_active ? "👤肖像已生效 · " : "";
-      ppBody.textContent = `${personaTag}[硬门槛: ${jtMap[selectedJobType] || "不限"} · ${expStr} · ${cityStr}] ` +
+      const roleTag = selectedTargetRole ? `🎯${selectedTargetRole} · ` : "";
+      ppBody.textContent = `${personaTag}${roleTag}[硬门槛: ${jtMap[selectedJobType] || "不限"} · ${expStr} · ${cityStr}] ` +
         (settings.user_prompt || "未设置选岗要求").replace(/\s+/g, " ").trim();
     }
   }
@@ -754,6 +804,8 @@
         min_ai_score: minScore,
         enable_batch_precheck: batchOn,
         batch_size: batchSz,
+        target_role: selectedTargetRole,
+        role_pool: rolePool,
         job_type: selectedJobType,
         allowed_experience: [...selectedExperiences],
         allowed_cities: allowedCities,
@@ -780,6 +832,64 @@
       }
     } catch (e) {
       showToast("❌ 保存失败：本地服务未响应");
+    }
+  }
+
+  async function loadCategoryStats() {
+    if (!rootEl) return;
+    const box = rootEl.querySelector("#bl2-cat-box");
+    if (!box) return;
+    box.innerHTML = `<div style="font-size:12px;color:#64748b;text-align:center;padding:20px;">加载分类统计中...</div>`;
+    try {
+      const res = await apiRequest("GET", "/api/category_stats", null, 6000);
+      const cats = res.categories || [];
+      const notes = res.category_notes || {};
+      // 合并：已有统计的大类 + 用户已备注但暂未扫到的大类
+      const mergedMap = new Map();
+      for (const c of cats) mergedMap.set(c.category, c);
+      for (const [k] of Object.entries(notes)) {
+        if (!mergedMap.has(k)) {
+          mergedMap.set(k, { category: k, total: 0, passed: 0, avg_score: 0, sub_categories: [] });
+        }
+      }
+      const list = [...mergedMap.values()];
+      if (!list.length) {
+        box.innerHTML = `<div style="font-size:12px;color:#64748b;text-align:center;padding:24px;">暂无分类数据：运行筛选后，大模型会自动把扫描过的岗位归类为「大类 → 细类」展示在这里，你也可以先在上方手动预设分类备注。</div>`;
+        return;
+      }
+      box.innerHTML = "";
+      for (const c of list) {
+        const card = document.createElement("div");
+        card.className = "bl2-rec-item";
+        const subHtml = (c.sub_categories || [])
+          .map((s) => `<span style="font-size:11px;padding:2px 8px;border-radius:999px;background:#f1f5f9;color:#334155;border:1px solid #e2e8f0;">${s.name} <b>${s.total}</b>${s.passed ? ` (过${s.passed})` : ""}</span>`)
+          .join(" ");
+        const curNote = notes[c.category] || "";
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <b style="font-size:13.5px;color:#0f172a;">📂 ${c.category}</b>
+            <span style="font-size:11px;color:#008f8e;font-weight:700;">扫 ${c.total} ｜ 过 ${c.passed} ｜ 均分 ${c.avg_score}</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">${subHtml || '<span style="font-size:11px;color:#94a3b8;">暂无细类记录</span>'}</div>
+          <div style="display:flex;gap:6px;">
+            <input class="bl2-input bl2-cat-note-input" style="font-size:11.5px;padding:5px 9px;" placeholder="给「${c.category}」写专属筛选备注（如：只投研发，拒绝标注/外包）" />
+            <button class="bl2-icon-btn bl2-cat-note-save" style="background:#f0fdfa;color:#008f8e;border-color:#99f6e4;white-space:nowrap;">保存备注</button>
+          </div>
+        `;
+        const inp = card.querySelector(".bl2-cat-note-input");
+        inp.value = curNote;
+        card.querySelector(".bl2-cat-note-save").onclick = async () => {
+          try {
+            const r = await apiRequest("POST", "/api/category_notes", { category: c.category, note: inp.value.trim() });
+            if (r && r.ok) showToast(`📝 已保存「${c.category}」专属要求，后续 AI 筛选立即生效`);
+          } catch (_) {
+            showToast("❌ 保存分类备注失败");
+          }
+        };
+        box.appendChild(card);
+      }
+    } catch (_) {
+      box.innerHTML = `<div style="font-size:12px;color:#ef4444;text-align:center;padding:20px;">加载分类统计失败</div>`;
     }
   }
 
@@ -1020,7 +1130,15 @@
         <!-- Tab 3: 选岗要求 (硬性门槛 + AI Prompt) -->
         <div id="bl2-pane-prompt" class="bl2-pane">
           <div class="bl2-group-card">
-            <div style="font-size:13px;font-weight:700;color:#0f172a;">① 硬性门槛（0ms 拦截，不浪费 AI）</div>
+            <div style="font-size:13px;font-weight:700;color:#0f172a;">① 意向岗位 & 硬性门槛（同步 BOSS 搜索 + 0ms 拦截）</div>
+            <div>
+              <div style="font-size:12px;font-weight:600;color:#475569;margin-bottom:5px;">🎯 意向岗位（选中后保存将自动同步到 BOSS 搜索词，告别大杂烩推荐）：</div>
+              <div id="bl2-role-box" class="bl2-chips" style="margin-bottom:6px;"></div>
+              <div style="display:flex;gap:6px;">
+                <input id="bl2-role-add-input" class="bl2-input" style="font-size:12px;padding:5px 9px;" placeholder="自定义添加意向岗位（如：Golang开发 / 大模型算法）" />
+                <button id="bl2-role-add-btn" class="bl2-icon-btn" style="white-space:nowrap;">+ 添加</button>
+              </div>
+            </div>
             <div class="bl2-field-row">
               <span style="font-size:12px;font-weight:600;color:#475569;flex-shrink:0;">岗位性质</span>
               <div class="bl2-seg-3" style="flex:1;">
@@ -1129,14 +1247,28 @@
           <button id="bl2-save-speed" class="bl2-primary-btn">💾 保存效率与风控设置</button>
         </div>
 
-        <!-- Tab 4: 已投记录 -->
+        <!-- Tab 4: 已投记录 & 大模型岗位分类统计 -->
         <div id="bl2-pane-records" class="bl2-pane">
-          <div class="bl2-search-row">
-            <input id="bl2-rec-q" class="bl2-input" placeholder="搜索已沟通的公司名 / 岗位 / 城市..." />
-            <button id="bl2-rec-btn" class="bl2-icon-btn">搜索</button>
-            <button id="bl2-export-csv" class="bl2-icon-btn" style="color:#008f8e;border-color:#99f6e4;background:#f0fdfa;" title="导出全部历史记录为 Excel 可打开的 CSV">⬇ 导出CSV</button>
+          <div class="bl2-seg" style="margin-bottom:2px;">
+            <button id="bl2-subtab-list" class="bl2-seg-btn active-live">📋 已投明细记录</button>
+            <button id="bl2-subtab-cats" class="bl2-seg-btn">📊 岗位分类统计 & 备注</button>
           </div>
-          <div id="bl2-rec-box" class="bl2-rec-list"></div>
+          <div id="bl2-rec-view" style="display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;">
+            <div class="bl2-search-row">
+              <input id="bl2-rec-q" class="bl2-input" placeholder="搜索已沟通的公司名 / 岗位 / 城市..." />
+              <button id="bl2-rec-btn" class="bl2-icon-btn">搜索</button>
+              <button id="bl2-export-csv" class="bl2-icon-btn" style="color:#008f8e;border-color:#99f6e4;background:#f0fdfa;" title="导出全部历史记录为 Excel 可打开的 CSV">⬇ 导出CSV</button>
+            </div>
+            <div id="bl2-rec-box" class="bl2-rec-list"></div>
+          </div>
+          <div id="bl2-cat-view" style="display:none;flex-direction:column;gap:10px;flex:1;min-height:0;">
+            <div style="display:flex;gap:6px;">
+              <input id="bl2-new-cat-name" class="bl2-input" style="max-width:125px;font-size:12px;" placeholder="大类(如 AI工程)" />
+              <input id="bl2-new-cat-note" class="bl2-input" style="font-size:12px;" placeholder="该类专属要求（如：只要研发岗，拒数据标注）" />
+              <button id="bl2-new-cat-btn" class="bl2-icon-btn" style="background:#f0fdfa;color:#008f8e;border-color:#99f6e4;white-space:nowrap;">+ 预设</button>
+            </div>
+            <div id="bl2-cat-box" class="bl2-rec-list"></div>
+          </div>
         </div>
       </div>
     `;
@@ -1229,6 +1361,21 @@
     rootEl.querySelector("#bl2-model-select").onchange = () => {
       saveAllSettings();
     };
+
+    // 自定义添加意向岗位
+    const roleAddInp = rootEl.querySelector("#bl2-role-add-input");
+    const roleAddBtn = rootEl.querySelector("#bl2-role-add-btn");
+    const addCustomRole = () => {
+      const val = (roleAddInp.value || "").trim();
+      if (!val) return;
+      if (!rolePool.includes(val)) rolePool.push(val);
+      selectedTargetRole = val;
+      roleAddInp.value = "";
+      renderRoleChips();
+      showToast(`🎯 已添加并选中意向岗位：${val}（点底部保存即可同步 BOSS 搜索）`);
+    };
+    roleAddBtn.onclick = addCustomRole;
+    roleAddInp.addEventListener("keydown", (e) => { if (e.key === "Enter") addCustomRole(); });
 
     // 硬性门槛：岗位性质三选一
     rootEl.querySelectorAll(".bl2-seg3-btn").forEach((b) => {
@@ -1432,6 +1579,45 @@
     rootEl.querySelector("#bl2-export-csv").onclick = () => {
       window.open(`${API_BASE}/api/export_csv`, "_blank");
       showToast("⬇ 正在下载全部打招呼记录 CSV...");
+    };
+
+    // 记录页子视图切换：明细 ⇄ 岗位分类统计 & 备注
+    const stList = rootEl.querySelector("#bl2-subtab-list");
+    const stCats = rootEl.querySelector("#bl2-subtab-cats");
+    const vRec = rootEl.querySelector("#bl2-rec-view");
+    const vCat = rootEl.querySelector("#bl2-cat-view");
+    stList.onclick = () => {
+      stList.className = "bl2-seg-btn active-live";
+      stCats.className = "bl2-seg-btn";
+      vRec.style.display = "flex";
+      vCat.style.display = "none";
+      loadRecentRecords(recQ.value);
+    };
+    stCats.onclick = () => {
+      stCats.className = "bl2-seg-btn active-live";
+      stList.className = "bl2-seg-btn";
+      vRec.style.display = "none";
+      vCat.style.display = "flex";
+      loadCategoryStats();
+    };
+    rootEl.querySelector("#bl2-new-cat-btn").onclick = async () => {
+      const cName = (rootEl.querySelector("#bl2-new-cat-name").value || "").trim();
+      const cNote = (rootEl.querySelector("#bl2-new-cat-note").value || "").trim();
+      if (!cName || !cNote) {
+        showToast("请填写大类名称和对应的筛选备注");
+        return;
+      }
+      try {
+        const r = await apiRequest("POST", "/api/category_notes", { category: cName, note: cNote });
+        if (r && r.ok) {
+          rootEl.querySelector("#bl2-new-cat-name").value = "";
+          rootEl.querySelector("#bl2-new-cat-note").value = "";
+          showToast(`✅ 已添加「${cName}」分类备注`);
+          loadCategoryStats();
+        }
+      } catch (_) {
+        showToast("❌ 添加分类备注失败");
+      }
     };
 
     // 开始 / 暂停 / 关停服务
@@ -1783,11 +1969,12 @@
             return;
           }
 
+          const catTag = evalRes.category ? `[${evalRes.category}${evalRes.sub_category ? "/" + evalRes.sub_category : ""}] ` : "";
           if (!evalRes.passed) {
             addDecisionCard({
               title: `${cand.info.company_name} · ${cand.info.job_name}`,
               badge: `终审淘汰 ${evalRes.score}分`,
-              desc: `${cand.info.salary} ｜ ${evalRes.reason} (${evalRes.elapsed_sec}s)`,
+              desc: `${catTag}${cand.info.salary} ｜ ${evalRes.reason} (${evalRes.elapsed_sec}s)`,
               category: "ai",
             });
             await sleep(randRange(300, 650));
@@ -1826,6 +2013,8 @@
             company_norm: cand.company_norm,
             ai_score: evalRes.score,
             ai_reason: evalRes.reason,
+            category: evalRes.category || "",
+            sub_category: evalRes.sub_category || "",
           });
 
           if (recRes.stats && serverInfo) {

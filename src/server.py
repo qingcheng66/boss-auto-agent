@@ -64,12 +64,25 @@ class LocalAgentState:
         if p["target_summary"]: parts.append(f"核心优势与目标：{p['target_summary']}")
         return "\n".join(parts)
 
+    def get_category_notes(self) -> dict[str, str]:
+        raw = self.cfg.setdefault("category_notes", {})
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+
     def get_combined_screening_prompt(self) -> str:
-        user_prompt = self.get_user_prompt().strip()
+        sections: list[str] = []
         persona_block = self.format_persona_block().strip()
         if persona_block:
-            return f"【候选人真实人物肖像】\n{persona_block}\n\n【用户选岗要求】\n{user_prompt}"
-        return user_prompt
+            sections.append(f"【候选人真实人物肖像】\n{persona_block}")
+        user_prompt = self.get_user_prompt().strip()
+        if user_prompt:
+            sections.append(f"【用户总体选岗要求】\n{user_prompt}")
+        cat_notes = self.get_category_notes()
+        if cat_notes:
+            note_lines = [f"- [{cat}]：{note}" for cat, note in cat_notes.items()]
+            sections.append("【各岗位分类专属筛选备注（严格遵守）】\n" + "\n".join(note_lines))
+        return "\n\n".join(sections)
 
     def get_public_settings(self) -> dict[str, Any]:
         ps = self.cfg.setdefault("prompt_screening", {})
@@ -81,10 +94,18 @@ class LocalAgentState:
             "user_prompt": self.get_user_prompt(),
             "persona": self.get_persona(),
             "persona_active": bool(self.format_persona_block().strip()),
+            "category_notes": self.get_category_notes(),
             "min_ai_score": int(ps.get("min_ai_score", 70)),
             "enable_batch_precheck": bool(ps.get("enable_batch_precheck", True)),
-            "batch_size": int(ps.get("batch_size", 10)),
-            # 硬性门槛
+            "batch_size": int(ps.get("batch_size", 8)),
+            # 硬性门槛 & 意向岗位
+            "target_role": str(hf.get("target_role", "")).strip(),
+            "role_pool": list(
+                hf.get(
+                    "role_pool",
+                    ["Java开发", "后端开发", "Python开发", "AI应用开发", "数据开发", "全栈开发", "测试开发"],
+                )
+            ),
             "job_type": str(hf.get("job_type", "all")),
             "allowed_experience": list(hf.get("allowed_experience", [])),
             "allowed_cities": list(hf.get("allowed_cities", [])),
@@ -138,7 +159,17 @@ class LocalAgentState:
         if "batch_size" in patch:
             ps["batch_size"] = max(3, min(20, int(patch["batch_size"])))
 
-        # 硬性门槛更新
+        # 硬性门槛 & 意向岗位更新
+        if "target_role" in patch:
+            hf["target_role"] = str(patch["target_role"] or "").strip()
+        if "role_pool" in patch and isinstance(patch["role_pool"], list):
+            hf["role_pool"] = [str(x).strip() for x in patch["role_pool"] if str(x).strip()]
+        if "category_notes" in patch and isinstance(patch["category_notes"], dict):
+            self.cfg["category_notes"] = {
+                str(k).strip(): str(v).strip()
+                for k, v in patch["category_notes"].items()
+                if str(k).strip() and str(v).strip()
+            }
         if "job_type" in patch and patch["job_type"] in ("all", "fulltime", "intern"):
             hf["job_type"] = patch["job_type"]
         if "allowed_experience" in patch and isinstance(patch["allowed_experience"], list):
@@ -329,6 +360,13 @@ def run_local_server(
                         self._send_json(200, {"ok": True, "records": rows})
                         return
 
+                    if route == "/api/category_stats":
+                        with state.lock:
+                            stats = state.db.get_category_stats()
+                            notes = state.get_category_notes()
+                        self._send_json(200, {"ok": True, "categories": stats, "category_notes": notes})
+                        return
+
                     if route == "/api/export_csv":
                         with state.lock:
                             rows = state.db.list_recent_applications(limit=50000, keyword="")
@@ -409,6 +447,23 @@ def run_local_server(
                             )
                         except Exception as e:
                             self._send_json(500, {"ok": False, "error": str(e)})
+                        return
+
+                    if self.path == "/api/category_notes":
+                        category = str(data.get("category") or "").strip()
+                        note = str(data.get("note") or "").strip()
+                        if not category:
+                            self._send_json(400, {"ok": False, "error": "分类名称不能为空"})
+                            return
+                        with state.lock:
+                            notes = state.get_category_notes()
+                            if note:
+                                notes[category] = note
+                            else:
+                                notes.pop(category, None)
+                            updated = state.update_settings({"category_notes": notes})
+                            print(f"📝 [分类备注] [{category}] -> {note or '(已清空)'}")
+                        self._send_json(200, {"ok": True, "category_notes": updated["category_notes"]})
                         return
 
                     if self.path == "/api/parse_persona":
@@ -537,9 +592,12 @@ def run_local_server(
                                 passed=score_res.passed,
                                 ai_score=score_res.score,
                                 reason=score_res.reason,
+                                category=score_res.category,
+                                sub_category=score_res.sub_category,
                             )
                             print(
-                                f"  🎯 [JD终审] {data.get('company_name')} - {data.get('job_name')} ({data.get('salary','')}) | "
+                                f"  🎯 [JD终审] [{score_res.category}/{score_res.sub_category}] "
+                                f"{data.get('company_name')} - {data.get('job_name')} ({data.get('salary','')}) | "
                                 f"{score_res.score}分 ({'通过' if score_res.passed else '淘汰'}) | {score_res.reason} "
                                 f"[{score_res.model_used}, {score_res.elapsed_sec}s]"
                             )
@@ -549,6 +607,8 @@ def run_local_server(
                                 "passed": score_res.passed,
                                 "stage": "L2_AI",
                                 "score": score_res.score,
+                                "category": score_res.category,
+                                "sub_category": score_res.sub_category,
                                 "reason": score_res.reason,
                                 "model_used": score_res.model_used,
                                 "elapsed_sec": score_res.elapsed_sec,
@@ -573,6 +633,8 @@ def run_local_server(
                                 jd_text=data.get("jd_text", ""),
                                 ai_score=data.get("ai_score"),
                                 ai_reason=data.get("ai_reason", ""),
+                                category=data.get("category", ""),
+                                sub_category=data.get("sub_category", ""),
                                 status="applied",
                                 source="boss_agent_v2",
                             )

@@ -21,6 +21,8 @@ class JobScoreResult:
     reason: str
     model_used: str
     elapsed_sec: float
+    category: str = ""
+    sub_category: str = ""
 
 
 def _find_free_port() -> int:
@@ -265,12 +267,12 @@ class FreeOpenCodeClient:
 
         threshold = int(min_score_override if min_score_override is not None else self.min_ai_score)
         prompt = (
-            "你是精准求职岗位决策器。请完全依据【用户的选岗要求】评估下面的【完整岗位详情】，决定是否发起打招呼。\n"
+            "你是精准求职岗位决策与分类器。请完全依据【候选人肖像】【选岗要求】与【各分类专属备注】评估下面的【完整岗位详情】，决定是否发起打招呼，并顺手归类该岗位。\n"
             "要求：\n"
             "1. 只返回严格合法的 JSON，不要输出任何额外文字或代码块。\n"
-            "2. 格式：{\"pass\": boolean, \"score\": 0到100整数, \"reason\": \"25字以内核心判断理由\"}\n"
-            f"3. 只有真正契合用户选岗要求时才设 pass=true 且 score>={threshold}；违反用户要求则 pass=false。\n\n"
-            f"【用户的选岗要求】\n{user_prompt.strip()}\n\n"
+            "2. 格式：{\"pass\": boolean, \"score\": 0到100整数, \"category\": \"大类(如后端开发/AI工程/数据开发/前端全栈/测试运维/产品设计/销售运营/其他非研发)\", \"sub_category\": \"细类(2-8字,如Java后端/AI Agent/数据标注/ETL开发)\", \"reason\": \"25字以内核心判断理由\"}\n"
+            f"3. 只有真正契合用户选岗要求时才设 pass=true 且 score>={threshold}；违反用户要求或分类备注则 pass=false。\n\n"
+            f"【用户要求与画像】\n{user_prompt.strip()}\n\n"
             f"【完整岗位详情】\n"
             f"职位名称：{job.get('job_name', '')}\n"
             f"公司名称：{job.get('company_name', '')}\n"
@@ -286,12 +288,16 @@ class FreeOpenCodeClient:
             score = max(0, min(100, int(parsed.get("score", 0))))
             passed = bool(parsed.get("pass", False)) and score >= threshold
             reason = str(parsed.get("reason", ""))[:80]
+            category = str(parsed.get("category", "")).strip()[:20] or "其他"
+            sub_category = str(parsed.get("sub_category", "")).strip()[:24] or "通用"
             return JobScoreResult(
                 passed=passed,
                 score=score,
                 reason=reason,
                 model_used=model_used,
                 elapsed_sec=elapsed,
+                category=category,
+                sub_category=sub_category,
             )
         except Exception as e:
             return JobScoreResult(

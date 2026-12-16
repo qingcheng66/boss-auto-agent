@@ -75,10 +75,19 @@ class Database:
                 passed INTEGER NOT NULL,      -- 1 or 0
                 ai_score INTEGER,
                 reason TEXT DEFAULT '',
+                category TEXT DEFAULT '',
+                sub_category TEXT DEFAULT '',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
             """
         )
+        # Idempotent migrations for existing databases
+        for table in ("applications", "decision_logs"):
+            cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "category" not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN category TEXT DEFAULT ''")
+            if "sub_category" not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN sub_category TEXT DEFAULT ''")
         self.conn.commit()
 
     def close(self) -> None:
@@ -139,6 +148,8 @@ class Database:
         jd_text: str = "",
         ai_score: int | None = None,
         ai_reason: str = "",
+        category: str = "",
+        sub_category: str = "",
         status: str = "applied",
         source: str = "boss_agent",
         apply_time_ms: int | None = None,
@@ -151,9 +162,9 @@ class Database:
                 INSERT OR IGNORE INTO applications (
                     job_uid, company_name, company_norm, job_name, location,
                     salary, experience, education, hr_info, active_status,
-                    jd_text, ai_score, ai_reason, status, source,
-                    apply_time_ms, apply_date
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    jd_text, ai_score, ai_reason, category, sub_category,
+                    status, source, apply_time_ms, apply_date
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_uid,
@@ -169,6 +180,8 @@ class Database:
                     jd_text,
                     ai_score,
                     ai_reason,
+                    category,
+                    sub_category,
                     status,
                     source,
                     ts,
@@ -190,15 +203,69 @@ class Database:
         passed: bool,
         ai_score: int | None = None,
         reason: str = "",
+        category: str = "",
+        sub_category: str = "",
     ) -> None:
         self.conn.execute(
             """
-            INSERT INTO decision_logs (job_uid, company_name, job_name, stage, passed, ai_score, reason)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO decision_logs (job_uid, company_name, job_name, stage, passed, ai_score, reason, category, sub_category)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (job_uid, company_name, job_name, stage, 1 if passed else 0, ai_score, reason),
+            (job_uid, company_name, job_name, stage, 1 if passed else 0, ai_score, reason, category, sub_category),
         )
         self.conn.commit()
+
+    def get_category_stats(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT
+                COALESCE(NULLIF(TRIM(category), ''), '未分类') AS cat,
+                COALESCE(NULLIF(TRIM(sub_category), ''), '其他细分') AS sub_cat,
+                COUNT(*) AS total,
+                SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) AS passed_cnt,
+                ROUND(AVG(CASE WHEN ai_score IS NOT NULL THEN ai_score END), 1) AS avg_score
+            FROM decision_logs
+            WHERE stage = 'L2_AI' AND TRIM(COALESCE(category, '')) != ''
+            GROUP BY cat, sub_cat
+            ORDER BY cat, total DESC
+            """
+        ).fetchall()
+        grouped: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            cat = r["cat"]
+            g = grouped.setdefault(
+                cat,
+                {"category": cat, "total": 0, "passed": 0, "score_sum": 0.0, "score_n": 0, "sub_categories": []},
+            )
+            cnt = int(r["total"])
+            p_cnt = int(r["passed_cnt"] or 0)
+            avg_s = r["avg_score"]
+            g["total"] += cnt
+            g["passed"] += p_cnt
+            if avg_s is not None:
+                g["score_sum"] += float(avg_s) * cnt
+                g["score_n"] += cnt
+            g["sub_categories"].append(
+                {
+                    "name": r["sub_cat"],
+                    "total": cnt,
+                    "passed": p_cnt,
+                    "avg_score": avg_s if avg_s is not None else 0,
+                }
+            )
+        result = []
+        for g in grouped.values():
+            result.append(
+                {
+                    "category": g["category"],
+                    "total": g["total"],
+                    "passed": g["passed"],
+                    "avg_score": round(g["score_sum"] / g["score_n"], 1) if g["score_n"] else 0,
+                    "sub_categories": g["sub_categories"],
+                }
+            )
+        result.sort(key=lambda x: x["total"], reverse=True)
+        return result
 
     def get_stats(self) -> dict[str, Any]:
         total = self.conn.execute("SELECT COUNT(*) FROM applications").fetchone()[0]
