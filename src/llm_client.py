@@ -28,6 +28,13 @@ OPENCODE_GO_MODELS: list[str] = [
 
 # 主流大模型 OpenAI 兼容 API 预设
 API_PRESETS: dict[str, dict[str, Any]] = {
+    "agnes": {
+        "name": "Agnes AI",
+        "base_url": "https://apihub.agnes-ai.com/v1",
+        "models": ["agnes-3.0-flash"],
+        "requires_key": True,
+        "hint": "Agnes 3.0 Flash · 512K 上下文，天使用户体验价 $0",
+    },
     "deepseek": {
         "name": "DeepSeek 官方",
         "base_url": "https://api.deepseek.com/v1",
@@ -128,6 +135,20 @@ def _is_local_url(url: str) -> bool:
         return host in ("127.0.0.1", "localhost", "::1")
     except Exception:
         return False
+
+
+def _build_remote_httpx_client(base_url: str, timeout: float) -> httpx.Client:
+    """Create httpx.Client: bypass proxy for localhost; for remote APIs fall back to HTTP proxy if socksio is absent."""
+    if _is_local_url(base_url):
+        return httpx.Client(trust_env=False, timeout=timeout)
+    try:
+        return httpx.Client(trust_env=True, timeout=timeout)
+    except ImportError:
+        for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+            px = (os.environ.get(env_key) or "").strip()
+            if px.startswith(("http://", "https://")):
+                return httpx.Client(trust_env=False, proxy=px, timeout=timeout)
+        return httpx.Client(trust_env=False, timeout=timeout)
 
 
 def _extract_json_object(text: str) -> dict[str, Any]:
@@ -247,13 +268,7 @@ class FreeOpenCodeClient:
         if self.mode == "api":
             if self._client is not None:
                 return
-            # Local Ollama bypasses SOCKS proxy; remote APIs respect system proxy if socksio is available
-            use_env = not _is_local_url(self.api_base_url)
-            try:
-                self._client = httpx.Client(trust_env=use_env, timeout=self.timeout_seconds)
-            except ImportError:
-                # Fallback if system has SOCKS proxy configured without socksio installed
-                self._client = httpx.Client(trust_env=False, timeout=self.timeout_seconds)
+            self._client = _build_remote_httpx_client(self.api_base_url, self.timeout_seconds)
             return
 
         # OpenCode managed subprocess mode
@@ -354,6 +369,8 @@ class FreeOpenCodeClient:
                     ],
                     "temperature": 0.1,
                 }
+                if self.api_preset == "agnes":
+                    body["chat_template_kwargs"] = {"enable_thinking": False}
                 if self._json_mode_supported:
                     body["response_format"] = {"type": "json_object"}
 
