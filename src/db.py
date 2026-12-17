@@ -77,6 +77,9 @@ class Database:
                 reason TEXT DEFAULT '',
                 category TEXT DEFAULT '',
                 sub_category TEXT DEFAULT '',
+                salary TEXT DEFAULT '',
+                location TEXT DEFAULT '',
+                jd_text TEXT DEFAULT '',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
             """
@@ -88,6 +91,13 @@ class Database:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN category TEXT DEFAULT ''")
             if "sub_category" not in cols:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN sub_category TEXT DEFAULT ''")
+            if table == "decision_logs":
+                if "salary" not in cols:
+                    self.conn.execute("ALTER TABLE decision_logs ADD COLUMN salary TEXT DEFAULT ''")
+                if "location" not in cols:
+                    self.conn.execute("ALTER TABLE decision_logs ADD COLUMN location TEXT DEFAULT ''")
+                if "jd_text" not in cols:
+                    self.conn.execute("ALTER TABLE decision_logs ADD COLUMN jd_text TEXT DEFAULT ''")
         self.conn.commit()
 
     def close(self) -> None:
@@ -205,13 +215,29 @@ class Database:
         reason: str = "",
         category: str = "",
         sub_category: str = "",
+        salary: str = "",
+        location: str = "",
+        jd_text: str = "",
     ) -> None:
         self.conn.execute(
             """
-            INSERT INTO decision_logs (job_uid, company_name, job_name, stage, passed, ai_score, reason, category, sub_category)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO decision_logs (job_uid, company_name, job_name, stage, passed, ai_score, reason, category, sub_category, salary, location, jd_text)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (job_uid, company_name, job_name, stage, 1 if passed else 0, ai_score, reason, category, sub_category),
+            (
+                job_uid,
+                company_name,
+                job_name,
+                stage,
+                1 if passed else 0,
+                ai_score,
+                reason,
+                category,
+                sub_category,
+                salary,
+                location,
+                jd_text,
+            ),
         )
         self.conn.commit()
 

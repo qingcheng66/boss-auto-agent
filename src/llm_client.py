@@ -8,6 +8,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -204,7 +205,9 @@ class FreeOpenCodeClient:
         self.strict_free_only: bool = bool(llm_cfg.get("strict_free_only", True))
         self.provider_id: str = str(llm_cfg.get("provider_id", "opencode"))
         self.min_ai_score: int = int(llm_cfg.get("min_ai_score", 70))
-        self.timeout_seconds: float = float(llm_cfg.get("timeout_seconds", 35))
+        self.timeout_seconds: float = float(llm_cfg.get("timeout_seconds", 30))
+        self.first_token_timeout: float = float(llm_cfg.get("first_token_timeout", 9.0))
+        self.total_gen_timeout: float = float(llm_cfg.get("total_gen_timeout", 30.0))
         self.startup_timeout: float = float(llm_cfg.get("serve_startup_timeout", 20))
         effort = str(llm_cfg.get("reasoning_effort") or "off").strip().lower()
         self.reasoning_effort: str = effort if effort in ("off", "low", "medium", "high") else "off"
@@ -480,15 +483,23 @@ class FreeOpenCodeClient:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.stop()
 
-    def _ensure_session(self) -> str:
+    def _create_fresh_session(self) -> str:
+        """Create a clean zero-history session per call to prevent multi-turn context snowballing."""
         assert self._client is not None
-        # Rotate session every 12 jobs so context stays tiny & fast
-        if self._session_id is None or self._session_turn_count >= 12:
-            r = self._client.post(f"{self._base_url}/session", json={"title": "boss-jd-filter"})
-            r.raise_for_status()
-            self._session_id = r.json()["id"]
-            self._session_turn_count = 0
-        return self._session_id
+        r = self._client.post(f"{self._base_url}/session", json={"title": "boss-jd-filter"}, timeout=5.0)
+        r.raise_for_status()
+        sid = str(r.json()["id"])
+        self._session_id = sid
+        self._session_turn_count = 0
+        return sid
+
+    def _abort_session_quiet(self, sid: str) -> None:
+        if self._client is None or not sid:
+            return
+        try:
+            self._client.post(f"{self._base_url}/session/{sid}/abort", timeout=2.0)
+        except Exception:
+            pass
 
     def _call_openai_compat_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
         assert self._client is not None, "请先调用 start() 或使用 with 上下文"
@@ -603,52 +614,196 @@ class FreeOpenCodeClient:
         self._model_fail_streak.pop(model_id, None)
         self._model_cooldown_until.pop(model_id, None)
 
+    def _stream_opencode_once(
+        self,
+        model_id: str,
+        prompt: str,
+        first_token_timeout: float,
+        total_timeout: float,
+    ) -> tuple[dict[str, Any], float, float]:
+        """
+        Invoke opencode serve asynchronously via /prompt_async + /event SSE:
+        - Enforces first-token timeout (TTFT, default 9s)
+        - Once first token arrives, allows up to total_timeout (default 30s) to finish
+        - Immediately aborts on `status.type == "retry"` (e.g. rate limit / free usage exceeded)
+        Returns (parsed_json, total_elapsed_sec, ttft_sec).
+        """
+        assert self._client is not None
+        sid = self._create_fresh_session()
+        base = self._base_url
+        t0 = time.time()
+
+        connected_ev = threading.Event()
+        done_ev = threading.Event()
+        stop_ev = threading.Event()
+        state: dict[str, Any] = {
+            "first_token_at": None,
+            "assistant_msg_ids": set(),
+            "error": None,
+            "idle": False,
+        }
+
+        def sse_worker() -> None:
+            try:
+                with httpx.Client(trust_env=False, timeout=httpx.Timeout(connect=5.0, read=2.0, write=5.0, pool=5.0)) as sc:
+                    with sc.stream("GET", f"{base}/event") as resp:
+                        connected_ev.set()
+                        while not stop_ev.is_set():
+                            try:
+                                for line in resp.iter_lines():
+                                    if stop_ev.is_set():
+                                        return
+                                    if not line.startswith("data:"):
+                                        continue
+                                    try:
+                                        ev = json.loads(line[5:].strip())
+                                    except Exception:
+                                        continue
+                                    etype = ev.get("type")
+                                    if etype == "server.connected":
+                                        connected_ev.set()
+                                        continue
+                                    props = ev.get("properties") or {}
+                                    esid = (
+                                        props.get("sessionID")
+                                        or (props.get("part") or {}).get("sessionID")
+                                        or (props.get("info") or {}).get("sessionID")
+                                    )
+                                    if esid != sid:
+                                        continue
+
+                                    if etype == "message.updated":
+                                        info = props.get("info") or {}
+                                        if info.get("role") == "assistant" and info.get("id"):
+                                            state["assistant_msg_ids"].add(info["id"])
+                                        if info.get("error"):
+                                            state["error"] = str(info["error"])[:180]
+                                            done_ev.set()
+                                            return
+                                    elif etype == "message.part.delta":
+                                        if state["first_token_at"] is None and props.get("delta"):
+                                            state["first_token_at"] = time.time()
+                                    elif etype == "message.part.updated":
+                                        part = props.get("part") or {}
+                                        mid = part.get("messageID")
+                                        if (
+                                            state["first_token_at"] is None
+                                            and mid in state["assistant_msg_ids"]
+                                            and part.get("type") in ("text", "reasoning")
+                                            and (part.get("text") or "").strip()
+                                        ):
+                                            state["first_token_at"] = time.time()
+                                    elif etype == "session.status":
+                                        st = props.get("status") or {}
+                                        if st.get("type") == "retry":
+                                            msg = st.get("message") or (st.get("action") or {}).get("message") or "上游限流/重试"
+                                            state["error"] = f"触发限流或额度限制: {msg}"
+                                            done_ev.set()
+                                            return
+                                        if st.get("type") == "idle":
+                                            state["idle"] = True
+                                            done_ev.set()
+                                            return
+                                    elif etype == "session.idle":
+                                        state["idle"] = True
+                                        done_ev.set()
+                                        return
+                                    elif etype == "session.error":
+                                        state["error"] = str(props.get("error") or "session.error")[:180]
+                                        done_ev.set()
+                                        return
+                                return
+                            except httpx.ReadTimeout:
+                                continue
+            except Exception:
+                return
+
+        th = threading.Thread(target=sse_worker, daemon=True)
+        th.start()
+        connected_ev.wait(timeout=2.0)
+
+        payload: dict[str, Any] = {
+            "model": {"providerID": self.provider_id, "modelID": model_id},
+            "system": "你是高效精准的求职岗位筛选与分类器。严禁调用任何工具，严格只输出合法 JSON 对象。",
+            "parts": [{"type": "text", "text": prompt}],
+        }
+        if self.reasoning_effort in ("low", "medium", "high"):
+            payload["variant"] = self.reasoning_effort
+
+        try:
+            r_post = self._client.post(f"{base}/session/{sid}/prompt_async", json=payload, timeout=5.0)
+            if r_post.status_code == 400 and "variant" in payload:
+                payload.pop("variant", None)
+                r_post = self._client.post(f"{base}/session/{sid}/prompt_async", json=payload, timeout=5.0)
+            r_post.raise_for_status()
+
+            while not done_ev.is_set():
+                now = time.time()
+                elapsed = now - t0
+                if state["first_token_at"] is None:
+                    if elapsed >= first_token_timeout:
+                        self._abort_session_quiet(sid)
+                        raise TimeoutError(f"首字超时(>{first_token_timeout:.0f}s)")
+                else:
+                    if elapsed >= total_timeout:
+                        self._abort_session_quiet(sid)
+                        raise TimeoutError(f"完整生成超时(>{total_timeout:.0f}s)")
+                done_ev.wait(timeout=0.15)
+
+            if state["error"]:
+                self._abort_session_quiet(sid)
+                raise RuntimeError(state["error"])
+        finally:
+            stop_ev.set()
+            th.join(timeout=0.5)
+
+        # Fetch completed assistant message from session
+        msgs_resp = self._client.get(f"{base}/session/{sid}/message", timeout=5.0)
+        msgs_resp.raise_for_status()
+        msgs = msgs_resp.json()
+        assistant_msgs = [m for m in msgs if (m.get("info") or {}).get("role") == "assistant"]
+        if not assistant_msgs:
+            raise RuntimeError("未收到模型助手回复")
+
+        last_msg = assistant_msgs[-1]
+        info = last_msg.get("info") or {}
+        if info.get("error"):
+            raise RuntimeError(str(info["error"])[:180])
+        cost = float(info.get("cost") or 0)
+        if self.strict_free_only and cost > 0:
+            raise RuntimeError(f"检测到非零费用 cost={cost} (model={model_id})，触发免费熔断！")
+
+        texts = [p.get("text", "") for p in last_msg.get("parts", []) if p.get("type") == "text"]
+        raw = "\n".join(texts).strip()
+        if not raw:
+            raise RuntimeError("模型返回空文本")
+        parsed = _extract_json_object(raw)
+        total_el = round(time.time() - t0, 2)
+        ttft = round((state["first_token_at"] - t0), 2) if state["first_token_at"] else total_el
+        return parsed, total_el, ttft
+
     def _call_opencode_json(self, prompt: str) -> tuple[dict[str, Any], str, float]:
         assert self._client is not None, "请先调用 start() 或使用 with 上下文"
         last_err: Exception | None = None
         is_free_mode = self.strict_free_only and self.provider_id == "opencode"
-        # Free models: tighter 9s per-model timeout + up to 3 healthy failover candidates
-        per_req_timeout = min(self.timeout_seconds, 9.0 if is_free_mode else 14.0)
-        total_deadline = time.time() + 24.0
+        ttft_limit = self.first_token_timeout if is_free_mode else max(self.first_token_timeout, 12.0)
+        gen_limit = self.total_gen_timeout
+        total_deadline = time.time() + 45.0
         candidates = self._pick_opencode_candidates(max_tries=3 if is_free_mode else 2)
 
         for model_id in candidates:
             remaining = total_deadline - time.time()
-            if remaining < 2.5:
+            if remaining < 4.0:
                 break
-            t0 = time.time()
             try:
-                sid = self._ensure_session()
-                payload: dict[str, Any] = {
-                    "model": {"providerID": self.provider_id, "modelID": model_id},
-                    "parts": [{"type": "text", "text": prompt}],
-                }
-                if self.reasoning_effort in ("low", "medium", "high"):
-                    payload["variant"] = self.reasoning_effort
-                resp = self._client.post(
-                    f"{self._base_url}/session/{sid}/message",
-                    json=payload,
-                    timeout=min(per_req_timeout, remaining),
+                parsed, elapsed, _ttft = self._stream_opencode_once(
+                    model_id=model_id,
+                    prompt=prompt,
+                    first_token_timeout=min(ttft_limit, remaining),
+                    total_timeout=min(gen_limit, remaining),
                 )
-                if resp.status_code == 400 and "variant" in payload:
-                    payload.pop("variant", None)
-                    resp = self._client.post(
-                        f"{self._base_url}/session/{sid}/message",
-                        json=payload,
-                        timeout=min(per_req_timeout, remaining),
-                    )
-                resp.raise_for_status()
-                data = resp.json()
-                info = data.get("info", {})
-                cost = float(info.get("cost") or 0)
-                if self.strict_free_only and cost > 0:
-                    raise RuntimeError(f"检测到非零费用 cost={cost} (model={model_id})，触发免费熔断！")
-                texts = [p.get("text", "") for p in data.get("parts", []) if p.get("type") == "text"]
-                raw = "\n".join(texts).strip()
-                parsed = _extract_json_object(raw)
-                self._session_turn_count += 1
                 self._mark_model_success(model_id)
-                return parsed, f"{self.provider_id}/{model_id}", round(time.time() - t0, 2)
+                return parsed, f"{self.provider_id}/{model_id}", elapsed
             except Exception as e:
                 last_err = e
                 self._session_id = None

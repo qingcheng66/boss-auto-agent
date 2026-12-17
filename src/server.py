@@ -682,6 +682,9 @@ def run_local_server(
                                             reason=d.get("reason", ""),
                                             category=cat,
                                             sub_category=sub_cat,
+                                            salary=c_obj.get("salary", ""),
+                                            location=c_obj.get("location", ""),
+                                            jd_text=c_obj.get("tags_text", ""),
                                         )
                             print(
                                 f"  ⚡ [批量AI预筛] {len(to_ai_cards)} 张新卡 -> 保留 {kept_cnt} 张进入详情终审 "
@@ -722,6 +725,9 @@ def run_local_server(
                                 reason=score_res.reason,
                                 category=score_res.category,
                                 sub_category=score_res.sub_category,
+                                salary=data.get("salary", ""),
+                                location=data.get("location", ""),
+                                jd_text=data.get("jd_text", ""),
                             )
                             print(
                                 f"  🎯 [JD终审] [{score_res.category}/{score_res.sub_category}] "
