@@ -39,6 +39,19 @@ OPENCODE_GO_MODELS: list[str] = [
 ]
 
 
+# OpenCode 常见模型内置思考档位表（兜底用，启动后会自动从 `opencode models --verbose` 动态刷新）
+_DEFAULT_OPENCODE_VARIANTS: dict[str, list[str]] = {
+    "hy4-flash": ["none", "high"],
+    "claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"],
+    "minimax-m3.1-flash": ["low", "medium", "high", "xhigh", "max"],
+    "qwen3.8-flash": ["low", "medium", "xhigh"],
+    "glm-5.3-flash": ["low", "high", "max"],
+    "deepseek-v4.1-flash": ["low", "high", "max"],
+    "deepseek-v4.1-flash-free": ["low", "high", "max"],
+    "flint-v1.1-free": [],
+}
+
+
 # Antigravity CLI (agy) 推荐模型列表（优先低思考/轻量档以降低延迟与额度消耗）
 AGY_MODELS: list[str] = [
     "gemini-4-hydrogen-low",
@@ -207,6 +220,7 @@ class FreeOpenCodeClient:
         self.min_ai_score: int = int(llm_cfg.get("min_ai_score", 70))
         self.timeout_seconds: float = float(llm_cfg.get("timeout_seconds", 30))
         self.first_token_timeout: float = float(llm_cfg.get("first_token_timeout", 9.0))
+        self.stall_timeout: float = float(llm_cfg.get("stall_timeout", 10.0))
         self.total_gen_timeout: float = float(llm_cfg.get("total_gen_timeout", 30.0))
         self.startup_timeout: float = float(llm_cfg.get("serve_startup_timeout", 20))
         effort = str(llm_cfg.get("reasoning_effort") or "off").strip().lower()
@@ -275,6 +289,7 @@ class FreeOpenCodeClient:
         self._agy_conversation_id: str | None = None
         self._agy_turn_count: int = 0
         self._discovered_models: list[str] | None = None
+        self._model_variants: dict[str, list[str]] = dict(_DEFAULT_OPENCODE_VARIANTS)
         # Circuit-breaker cooldown state for fast failover on free/flaky models
         self._model_cooldown_until: dict[str, float] = {}
         self._model_fail_streak: dict[str, int] = {}
@@ -302,21 +317,52 @@ class FreeOpenCodeClient:
         found: list[str] = []
         try:
             if self.mode == "opencode":
-                proc = subprocess.run(
-                    ["opencode", "models"],
+                prefix = f"{self.provider_id}/"
+                # Prefer --verbose so we discover both models and their supported reasoning variants in one shot
+                proc_v = subprocess.run(
+                    ["opencode", "models", "--verbose"],
                     capture_output=True,
                     text=True,
-                    timeout=10,
+                    timeout=12,
                 )
-                prefix = f"{self.provider_id}/"
-                for line in (proc.stdout or "").splitlines():
-                    s = line.strip()
-                    if s.startswith(prefix):
-                        mid = s[len(prefix) :].strip()
+                raw_v = (proc_v.stdout or "").strip()
+                if raw_v:
+                    blocks = re.split(r"\n(?=[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+\n\{)", raw_v)
+                    for b in blocks:
+                        lines = b.strip().splitlines()
+                        if not lines:
+                            continue
+                        key = lines[0].strip()
+                        if not key.startswith(prefix):
+                            continue
+                        mid = key[len(prefix) :].strip()
                         if self.strict_free_only and not mid.endswith("-free"):
                             continue
                         if mid and mid not in found:
                             found.append(mid)
+                        if len(lines) > 1:
+                            try:
+                                meta = json.loads("\n".join(lines[1:]))
+                                variants = meta.get("variants")
+                                if isinstance(variants, dict):
+                                    self._model_variants[mid] = [str(k) for k in variants.keys()]
+                            except Exception:
+                                pass
+                if not found:
+                    proc = subprocess.run(
+                        ["opencode", "models"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    for line in (proc.stdout or "").splitlines():
+                        s = line.strip()
+                        if s.startswith(prefix):
+                            mid = s[len(prefix) :].strip()
+                            if self.strict_free_only and not mid.endswith("-free"):
+                                continue
+                            if mid and mid not in found:
+                                found.append(mid)
             elif self.mode == "agy":
                 agy_bin = self._agy_bin or shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
                 if os.path.exists(agy_bin):
@@ -581,15 +627,44 @@ class FreeOpenCodeClient:
                 continue
         raise RuntimeError(f"直连 API 调用失败: {last_err}")
 
-    def _pick_opencode_candidates(self, max_tries: int = 3) -> list[str]:
+    def _resolve_opencode_variant(self, model_id: str) -> str | None:
+        """
+        Map panel reasoning_effort ('off'/'low'/'medium'/'high') to the model's supported OpenCode variant.
+        When 'off': prefer 'none' -> 'minimal' -> 'low' so reasoning models don't waste 3000 tokens thinking.
+        """
+        supported = self._model_variants.get(model_id)
+        effort = self.reasoning_effort
+        if supported is None:
+            return effort if effort in ("low", "medium", "high") else None
+        if not supported:
+            return None
+        if effort == "off":
+            for cand in ("none", "minimal", "low"):
+                if cand in supported:
+                    return cand
+            return None
+        if effort in supported:
+            return effort
+        fallback_map = {
+            "low": ("minimal", "none", "medium"),
+            "medium": ("low", "high"),
+            "high": ("xhigh", "max", "medium"),
+        }
+        for cand in fallback_map.get(effort, ()):
+            if cand in supported:
+                return cand
+        return None
+
+    def _pick_opencode_candidates(self, max_tries: int = 3, exclude: set[str] | None = None) -> list[str]:
         """Return healthy OpenCode models first, skipping models in cooldown; expand with free fallback pool."""
         now = time.time()
+        skip = exclude or set()
         pool: list[str] = []
         base_list = list(self.models)
         if self.strict_free_only:
             base_list.extend(OPENCODE_FREE_MODELS)
         for m in base_list:
-            if m and m not in pool:
+            if m and m not in pool and m not in skip:
                 if self.strict_free_only and not m.endswith("-free"):
                     continue
                 pool.append(m)
@@ -601,12 +676,46 @@ class FreeOpenCodeClient:
         pool.sort(key=lambda m: self._model_cooldown_until.get(m, 0.0))
         return pool[:2]
 
-    def _mark_model_failed(self, model_id: str, err: Exception) -> float:
+    @staticmethod
+    def _is_hard_rate_limit_error(err: Exception) -> bool:
+        msg = str(err).lower()
+        return any(
+            k in msg
+            for k in (
+                "触发限流",
+                "额度限制",
+                "free_tier_limit",
+                "free usage exceeded",
+                "rate limit",
+                "429",
+                "quota",
+            )
+        )
+
+    def _mark_model_failed(self, model_id: str, err: Exception, is_free_mode: bool = False) -> float:
         streak = self._model_fail_streak.get(model_id, 0) + 1
         self._model_fail_streak[model_id] = streak
+        short_err = str(err).replace("\n", " ")[:90]
+
+        if self._is_hard_rate_limit_error(err):
+            cooldown = 180.0
+            self._model_cooldown_until[model_id] = time.time() + cooldown
+            print(f"  🚫 [硬伤熔断] {model_id} 触发限流/额度限制({short_err})，长熔断 {int(cooldown)}s，切换下一模型...")
+            return cooldown
+
+        if not is_free_mode:
+            # Go 套餐软伤分级：第 1 次偶发超时/抖动仅本次切备胎不拉黑，连续 2 次才熔断 60s
+            if streak == 1:
+                print(f"  ⚠️ [软伤容错] {model_id} 偶发超时/异常({short_err})，本次切备胎，主模型保留健康...")
+                return 0.0
+            cooldown = 60.0 if streak == 2 else 180.0
+            self._model_cooldown_until[model_id] = time.time() + cooldown
+            print(f"  ⚡ [连续故障熔断] {model_id} 连续失败 {streak} 次({short_err})，熔断 {int(cooldown)}s...")
+            return cooldown
+
+        # 免费模式保持激进快切
         cooldown = 60.0 if streak == 1 else 180.0
         self._model_cooldown_until[model_id] = time.time() + cooldown
-        short_err = str(err).replace("\n", " ")[:80]
         print(f"  ⚡ [快速降级] {model_id} 失败/超时({short_err})，已熔断冷却 {int(cooldown)}s，立即切换下一健康模型...")
         return cooldown
 
@@ -614,18 +723,56 @@ class FreeOpenCodeClient:
         self._model_fail_streak.pop(model_id, None)
         self._model_cooldown_until.pop(model_id, None)
 
+    def _try_fetch_completed_json(
+        self, sid: str, model_id: str, t0: float, state: dict[str, Any]
+    ) -> tuple[dict[str, Any], float, float] | None:
+        """
+        Safety net before aborting: inspect /session/{sid}/message once.
+        If the assistant already finished producing valid JSON (e.g. SSE dropped silently), salvage it!
+        """
+        assert self._client is not None
+        try:
+            msgs_resp = self._client.get(f"{self._base_url}/session/{sid}/message", timeout=3.0)
+            if msgs_resp.status_code != 200:
+                return None
+            msgs = msgs_resp.json()
+            assistant_msgs = [m for m in msgs if (m.get("info") or {}).get("role") == "assistant"]
+            if not assistant_msgs:
+                return None
+            last_msg = assistant_msgs[-1]
+            info = last_msg.get("info") or {}
+            if info.get("error"):
+                return None
+            cost = float(info.get("cost") or 0)
+            if self.strict_free_only and cost > 0:
+                return None
+            texts = [p.get("text", "") for p in last_msg.get("parts", []) if p.get("type") == "text"]
+            raw = "\n".join(texts).strip()
+            if not raw:
+                return None
+            parsed = _extract_json_object(raw)
+            total_el = round(time.time() - t0, 2)
+            ttft = round((state["first_token_at"] - t0), 2) if state.get("first_token_at") else total_el
+            return parsed, total_el, ttft
+        except Exception:
+            return None
+
     def _stream_opencode_once(
         self,
         model_id: str,
         prompt: str,
         first_token_timeout: float,
+        stall_timeout: float,
         total_timeout: float,
     ) -> tuple[dict[str, Any], float, float]:
         """
-        Invoke opencode serve asynchronously via /prompt_async + /event SSE:
-        - Enforces first-token timeout (TTFT, default 9s)
-        - Once first token arrives, allows up to total_timeout (default 30s) to finish
-        - Immediately aborts on `status.type == "retry"` (e.g. rate limit / free usage exceeded)
+        Invoke opencode serve asynchronously via /prompt_async + long-lived /event SSE:
+        - Segmented timers (Scheme C):
+          1. First-activity timeout (TTFT, reasoning or text counts as alive)
+          2. Mid-stream stall timeout (no new delta/activity for `stall_timeout` sec)
+          3. Total generation timeout (`total_timeout` sec)
+        - Immediately aborts on `status.type == "retry"` (hard rate limit / free tier exceeded)
+        - Pre-abort safety net: checks `/session/{sid}/message` once before aborting to prevent false kills
         Returns (parsed_json, total_elapsed_sec, ttft_sec).
         """
         assert self._client is not None
@@ -636,87 +783,104 @@ class FreeOpenCodeClient:
         connected_ev = threading.Event()
         done_ev = threading.Event()
         stop_ev = threading.Event()
+        active_client_box: list[httpx.Client] = []
         state: dict[str, Any] = {
             "first_token_at": None,
+            "last_activity_at": t0,
             "assistant_msg_ids": set(),
             "error": None,
             "idle": False,
         }
 
-        def sse_worker() -> None:
-            try:
-                with httpx.Client(trust_env=False, timeout=httpx.Timeout(connect=5.0, read=2.0, write=5.0, pool=5.0)) as sc:
-                    with sc.stream("GET", f"{base}/event") as resp:
-                        connected_ev.set()
-                        while not stop_ev.is_set():
-                            try:
-                                for line in resp.iter_lines():
-                                    if stop_ev.is_set():
-                                        return
-                                    if not line.startswith("data:"):
-                                        continue
-                                    try:
-                                        ev = json.loads(line[5:].strip())
-                                    except Exception:
-                                        continue
-                                    etype = ev.get("type")
-                                    if etype == "server.connected":
-                                        connected_ev.set()
-                                        continue
-                                    props = ev.get("properties") or {}
-                                    esid = (
-                                        props.get("sessionID")
-                                        or (props.get("part") or {}).get("sessionID")
-                                        or (props.get("info") or {}).get("sessionID")
-                                    )
-                                    if esid != sid:
-                                        continue
+        def _mark_activity(now_ts: float) -> None:
+            if state["first_token_at"] is None:
+                state["first_token_at"] = now_ts
+            state["last_activity_at"] = now_ts
 
-                                    if etype == "message.updated":
-                                        info = props.get("info") or {}
-                                        if info.get("role") == "assistant" and info.get("id"):
-                                            state["assistant_msg_ids"].add(info["id"])
-                                        if info.get("error"):
-                                            state["error"] = str(info["error"])[:180]
-                                            done_ev.set()
-                                            return
-                                    elif etype == "message.part.delta":
-                                        if state["first_token_at"] is None and props.get("delta"):
-                                            state["first_token_at"] = time.time()
-                                    elif etype == "message.part.updated":
-                                        part = props.get("part") or {}
-                                        mid = part.get("messageID")
-                                        if (
-                                            state["first_token_at"] is None
-                                            and mid in state["assistant_msg_ids"]
-                                            and part.get("type") in ("text", "reasoning")
-                                            and (part.get("text") or "").strip()
-                                        ):
-                                            state["first_token_at"] = time.time()
-                                    elif etype == "session.status":
-                                        st = props.get("status") or {}
-                                        if st.get("type") == "retry":
-                                            msg = st.get("message") or (st.get("action") or {}).get("message") or "上游限流/重试"
-                                            state["error"] = f"触发限流或额度限制: {msg}"
-                                            done_ev.set()
-                                            return
-                                        if st.get("type") == "idle":
-                                            state["idle"] = True
-                                            done_ev.set()
-                                            return
-                                    elif etype == "session.idle":
-                                        state["idle"] = True
-                                        done_ev.set()
-                                        return
-                                    elif etype == "session.error":
-                                        state["error"] = str(props.get("error") or "session.error")[:180]
-                                        done_ev.set()
-                                        return
+        def sse_worker() -> None:
+            # Long-lived read timeout so quiet thinking pauses NEVER kill the SSE stream!
+            read_t = max(35.0, total_timeout + 10.0)
+            sc = httpx.Client(
+                trust_env=False,
+                timeout=httpx.Timeout(connect=5.0, read=read_t, write=5.0, pool=5.0),
+            )
+            active_client_box.append(sc)
+            try:
+                with sc.stream("GET", f"{base}/event") as resp:
+                    connected_ev.set()
+                    for line in resp.iter_lines():
+                        if stop_ev.is_set():
+                            return
+                        if not line.startswith("data:"):
+                            continue
+                        try:
+                            ev = json.loads(line[5:].strip())
+                        except Exception:
+                            continue
+                        etype = ev.get("type")
+                        if etype == "server.connected":
+                            connected_ev.set()
+                            continue
+                        props = ev.get("properties") or {}
+                        esid = (
+                            props.get("sessionID")
+                            or (props.get("part") or {}).get("sessionID")
+                            or (props.get("info") or {}).get("sessionID")
+                        )
+                        if esid != sid:
+                            continue
+
+                        now_ts = time.time()
+                        if etype == "message.updated":
+                            info = props.get("info") or {}
+                            if info.get("role") == "assistant" and info.get("id"):
+                                state["assistant_msg_ids"].add(info["id"])
+                            if info.get("error"):
+                                state["error"] = str(info["error"])[:180]
+                                done_ev.set()
                                 return
-                            except httpx.ReadTimeout:
-                                continue
+                        elif etype == "message.part.delta":
+                            mid = props.get("messageID")
+                            if (
+                                props.get("delta")
+                                and (not mid or mid in state["assistant_msg_ids"])
+                            ):
+                                _mark_activity(now_ts)
+                        elif etype == "message.part.updated":
+                            part = props.get("part") or {}
+                            mid = part.get("messageID")
+                            if (
+                                mid in state["assistant_msg_ids"]
+                                and part.get("type") in ("text", "reasoning")
+                                and (part.get("text") or "").strip()
+                            ):
+                                _mark_activity(now_ts)
+                        elif etype == "session.status":
+                            st = props.get("status") or {}
+                            if st.get("type") == "retry":
+                                msg = st.get("message") or (st.get("action") or {}).get("message") or "上游限流/重试"
+                                state["error"] = f"触发限流或额度限制: {msg}"
+                                done_ev.set()
+                                return
+                            if st.get("type") == "idle":
+                                state["idle"] = True
+                                done_ev.set()
+                                return
+                        elif etype == "session.idle":
+                            state["idle"] = True
+                            done_ev.set()
+                            return
+                        elif etype == "session.error":
+                            state["error"] = str(props.get("error") or "session.error")[:180]
+                            done_ev.set()
+                            return
             except Exception:
                 return
+            finally:
+                try:
+                    sc.close()
+                except Exception:
+                    pass
 
         th = threading.Thread(target=sse_worker, daemon=True)
         th.start()
@@ -727,8 +891,9 @@ class FreeOpenCodeClient:
             "system": "你是高效精准的求职岗位筛选与分类器。严禁调用任何工具，严格只输出合法 JSON 对象。",
             "parts": [{"type": "text", "text": prompt}],
         }
-        if self.reasoning_effort in ("low", "medium", "high"):
-            payload["variant"] = self.reasoning_effort
+        resolved_variant = self._resolve_opencode_variant(model_id)
+        if resolved_variant:
+            payload["variant"] = resolved_variant
 
         try:
             r_post = self._client.post(f"{base}/session/{sid}/prompt_async", json=payload, timeout=5.0)
@@ -740,14 +905,25 @@ class FreeOpenCodeClient:
             while not done_ev.is_set():
                 now = time.time()
                 elapsed = now - t0
+                timeout_reason: str | None = None
+
                 if state["first_token_at"] is None:
                     if elapsed >= first_token_timeout:
-                        self._abort_session_quiet(sid)
-                        raise TimeoutError(f"首字超时(>{first_token_timeout:.0f}s)")
+                        timeout_reason = f"首字超时(>{first_token_timeout:.0f}s)"
                 else:
                     if elapsed >= total_timeout:
-                        self._abort_session_quiet(sid)
-                        raise TimeoutError(f"完整生成超时(>{total_timeout:.0f}s)")
+                        timeout_reason = f"完整生成超时(>{total_timeout:.0f}s)"
+                    elif (now - state["last_activity_at"]) >= stall_timeout:
+                        timeout_reason = f"吐字中途卡顿(>{stall_timeout:.0f}s无新输出)"
+
+                if timeout_reason:
+                    # Pre-abort safety net: check if assistant actually finished already
+                    salvaged = self._try_fetch_completed_json(sid, model_id, t0, state)
+                    if salvaged is not None:
+                        return salvaged
+                    self._abort_session_quiet(sid)
+                    raise TimeoutError(timeout_reason)
+
                 done_ev.wait(timeout=0.15)
 
             if state["error"]:
@@ -755,6 +931,11 @@ class FreeOpenCodeClient:
                 raise RuntimeError(state["error"])
         finally:
             stop_ev.set()
+            for sc in active_client_box:
+                try:
+                    sc.close()
+                except Exception:
+                    pass
             th.join(timeout=0.5)
 
         # Fetch completed assistant message from session
@@ -786,20 +967,28 @@ class FreeOpenCodeClient:
         assert self._client is not None, "请先调用 start() 或使用 with 上下文"
         last_err: Exception | None = None
         is_free_mode = self.strict_free_only and self.provider_id == "opencode"
-        ttft_limit = self.first_token_timeout if is_free_mode else max(self.first_token_timeout, 12.0)
+        ttft_limit = self.first_token_timeout if is_free_mode else max(self.first_token_timeout, 10.0)
+        stall_limit = self.stall_timeout
         gen_limit = self.total_gen_timeout
         total_deadline = time.time() + 45.0
-        candidates = self._pick_opencode_candidates(max_tries=3 if is_free_mode else 2)
+        max_attempts = 3 if is_free_mode else 2
+        tried: set[str] = set()
 
-        for model_id in candidates:
+        for _ in range(max_attempts):
             remaining = total_deadline - time.time()
             if remaining < 4.0:
                 break
+            cands = self._pick_opencode_candidates(max_tries=1, exclude=tried)
+            if not cands:
+                break
+            model_id = cands[0]
+            tried.add(model_id)
             try:
                 parsed, elapsed, _ttft = self._stream_opencode_once(
                     model_id=model_id,
                     prompt=prompt,
                     first_token_timeout=min(ttft_limit, remaining),
+                    stall_timeout=min(stall_limit, remaining),
                     total_timeout=min(gen_limit, remaining),
                 )
                 self._mark_model_success(model_id)
@@ -807,7 +996,7 @@ class FreeOpenCodeClient:
             except Exception as e:
                 last_err = e
                 self._session_id = None
-                self._mark_model_failed(model_id, e)
+                self._mark_model_failed(model_id, e, is_free_mode=is_free_mode)
                 continue
         raise RuntimeError(f"模型响应超时或失败: {last_err}")
 
