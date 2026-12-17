@@ -91,10 +91,10 @@ risk_control:
     - 本周活跃
     - 本月活跃
   read_jd_delay: [1.0, 1.8]
-  after_greet_delay: [1.8, 3.2]
+  after_greet_delay: [1.5, 2.5]
   skip_delay: [0.3, 0.7]
   break_every_n: [18, 25]
-  break_duration_sec: [30, 60]
+  break_duration_sec: [15, 30]
   sound_alert_on_captcha: true
   dry_run: false
 

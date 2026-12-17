@@ -705,7 +705,7 @@
       batchSizeVal.textContent = `${batchSize.value} 个/批`;
     }
     if (greetGap) {
-      const avg = ((settings.after_greet_delay?.[0] ?? 2.8) + (settings.after_greet_delay?.[1] ?? 5.2)) / 2;
+      const avg = ((settings.after_greet_delay?.[0] ?? 1.5) + (settings.after_greet_delay?.[1] ?? 2.5)) / 2;
       greetGap.value = avg.toFixed(1);
       greetGapVal.textContent = `约 ${avg.toFixed(1)} 秒`;
     }
@@ -810,8 +810,8 @@
     const primaryModel = rootEl.querySelector("#bl2-model-select")?.value || "";
     const reasoningEffort = rootEl.querySelector("#bl2-effort-select")?.value || "off";
 
-    const lo = Math.max(1.2, +(avgGap * 0.75).toFixed(1));
-    const hi = Math.max(lo + 1.0, +(avgGap * 1.25).toFixed(1));
+    const lo = Math.max(0.8, +(avgGap * 0.75).toFixed(1));
+    const hi = Math.max(lo + 0.5, +(avgGap * 1.25).toFixed(1));
 
     const getVal = (sel) => (rootEl.querySelector(sel)?.value || "").trim();
     const personaObj = {
@@ -1371,9 +1371,9 @@
                 <div class="bl2-field-title">成功打招呼后的平均随机停顿</div>
                 <div class="bl2-field-sub">系统会自动在此均值上下 ±25% 随机抖动，且 AI 读 JD 耗时自动抵扣阅读等待</div>
               </div>
-              <b id="bl2-greet-gap-val" style="font-size:13px;color:#008f8e;">约 4.0 秒</b>
+              <b id="bl2-greet-gap-val" style="font-size:13px;color:#008f8e;">约 2.0 秒</b>
             </div>
-            <input id="bl2-greet-gap" type="range" min="2.0" max="8.0" step="0.4" value="4.0" class="bl2-range" />
+            <input id="bl2-greet-gap" type="range" min="1.0" max="8.0" step="0.2" value="2.0" class="bl2-range" />
 
             <div class="bl2-field-row">
               <span style="font-size:12.5px;color:#334155;font-weight:600;">每日打招呼安全上限</span>
@@ -1667,17 +1667,17 @@
         if (p === "safe") {
           rootEl.querySelector("#bl2-batch-chk").checked = true;
           rootEl.querySelector("#bl2-batch-size").value = 8;
-          rootEl.querySelector("#bl2-greet-gap").value = 6.0;
+          rootEl.querySelector("#bl2-greet-gap").value = 3.6;
           rootEl.querySelector("#bl2-daily-lim").value = 60;
         } else if (p === "balanced") {
           rootEl.querySelector("#bl2-batch-chk").checked = true;
           rootEl.querySelector("#bl2-batch-size").value = 10;
-          rootEl.querySelector("#bl2-greet-gap").value = 3.8;
+          rootEl.querySelector("#bl2-greet-gap").value = 2.0;
           rootEl.querySelector("#bl2-daily-lim").value = 85;
         } else if (p === "fast") {
           rootEl.querySelector("#bl2-batch-chk").checked = true;
           rootEl.querySelector("#bl2-batch-size").value = 14;
-          rootEl.querySelector("#bl2-greet-gap").value = 2.4;
+          rootEl.querySelector("#bl2-greet-gap").value = 1.4;
           rootEl.querySelector("#bl2-daily-lim").value = 110;
         }
         rootEl.querySelector("#bl2-batch-size").oninput();
@@ -1883,20 +1883,20 @@
   }
 
   async function dismissModal() {
-    const deadline = Date.now() + 2600;
+    const deadline = Date.now() + 1300;
     while (Date.now() < deadline) {
       const stayBtn = findStayButton();
       if (stayBtn) {
-        await sleep(randRange(160, 320));
+        await sleep(randRange(80, 160));
         stayBtn.click();
-        await sleep(randRange(180, 300));
+        await sleep(randRange(90, 150));
         if (!findStayButton()) return;
         const closeIcon = document.querySelector(".greet-boss-dialog .icon-close, .dialog-wrap .icon-close, .boss-popup__close");
         if (closeIcon) closeIcon.click();
-        await sleep(200);
+        await sleep(100);
         return;
       }
-      await sleep(120);
+      await sleep(60);
     }
   }
 
@@ -2072,7 +2072,7 @@
         }
         setLiveStatus(`📜 正在向下滚动加载更多职位（第 ${emptyScrolls}/5 次）...`);
         scrollJobList();
-        await sleep(randRange(1800, 2800));
+        await sleep(randRange(900, 1400));
         continue;
       }
       emptyScrolls = 0;
@@ -2163,7 +2163,7 @@
           const leftover = findStayButton();
           if (leftover) {
             leftover.click();
-            await sleep(400);
+            await sleep(200);
           }
 
           const prevJd = extractDetail().jd_text;
@@ -2275,8 +2275,8 @@
             return;
           }
 
-          const greetGap = (serverInfo?.settings?.after_greet_delay) || [2.8, 5.2];
-          const brkDur = (serverInfo?.settings?.break_duration_sec) || [30, 60];
+          const greetGap = (serverInfo?.settings?.after_greet_delay) || [1.5, 2.5];
+          const brkDur = (serverInfo?.settings?.break_duration_sec) || [15, 30];
           if (sessionCount >= nextBreakAt) {
             const sec = Math.floor(randRange(brkDur[0], brkDur[1]));
             addDecisionCard({
@@ -2294,7 +2294,7 @@
       }
 
       scrollJobList();
-      await sleep(randRange(850, 1350));
+      await sleep(randRange(450, 700));
     }
   }
 

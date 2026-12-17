@@ -140,11 +140,11 @@ class LocalAgentState:
             "daily_limit": int(rc.get("daily_limit", 80)),
             "hourly_limit": int(rc.get("hourly_limit", 40)),
             "session_limit": int(rc.get("session_limit", 50)),
-            "read_jd_delay": list(rc.get("read_jd_delay", [1.8, 3.2])),
-            "after_greet_delay": list(rc.get("after_greet_delay", [2.8, 5.2])),
+            "read_jd_delay": list(rc.get("read_jd_delay", [1.0, 1.8])),
+            "after_greet_delay": list(rc.get("after_greet_delay", [1.5, 2.5])),
             "skip_delay": list(rc.get("skip_delay", [0.3, 0.7])),
             "break_every_n": list(rc.get("break_every_n", [18, 25])),
-            "break_duration_sec": list(rc.get("break_duration_sec", [30, 60])),
+            "break_duration_sec": list(rc.get("break_duration_sec", [15, 30])),
         }
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -236,9 +236,13 @@ class LocalAgentState:
             rc["session_limit"] = max(1, int(patch["session_limit"]))
             self.risk_guard.session_limit = rc["session_limit"]
         if "after_greet_delay" in patch and isinstance(patch["after_greet_delay"], list) and len(patch["after_greet_delay"]) == 2:
-            lo = max(1.0, float(patch["after_greet_delay"][0]))
-            hi = max(lo + 0.5, float(patch["after_greet_delay"][1]))
+            lo = max(0.8, float(patch["after_greet_delay"][0]))
+            hi = max(lo + 0.4, float(patch["after_greet_delay"][1]))
             rc["after_greet_delay"] = [round(lo, 1), round(hi, 1)]
+        if "break_duration_sec" in patch and isinstance(patch["break_duration_sec"], list) and len(patch["break_duration_sec"]) == 2:
+            lo = max(5, int(patch["break_duration_sec"][0]))
+            hi = max(lo + 5, int(patch["break_duration_sec"][1]))
+            rc["break_duration_sec"] = [lo, hi]
         if "read_jd_delay" in patch and isinstance(patch["read_jd_delay"], list) and len(patch["read_jd_delay"]) == 2:
             lo = max(0.5, float(patch["read_jd_delay"][0]))
             hi = max(lo + 0.4, float(patch["read_jd_delay"][1]))
