@@ -193,7 +193,7 @@ def interactive_select_llm_mode(cfg: dict[str, Any], config_path: Path) -> None:
     print("  [2] OpenCode 免费模型（零费用 · 零 Go 套餐消耗）")
     print("  [3] OpenCode Go 套餐（极速通道 · minimax-m3.1-flash / claude-haiku-5-5 等）")
     print("  [4] Antigravity CLI (agy)（使用本地 agy 账号额度 · gemini-4-neon-low 等）")
-    print("  [5] 直连大模型 API（Agnes / DeepSeek / 硅基流动 / 智谱 / 通义等）")
+    print("  [5] 直连大模型 API（OpenCode Go Key / DeepSeek / Agnes / 硅基流动 / 智谱等）")
     choice = input("\n请输入数字并按回车 [默认 1]: ").strip() or "1"
     if choice == "1":
         if current_mode == "api" and not has_saved_api:

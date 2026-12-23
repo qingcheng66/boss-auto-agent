@@ -25,14 +25,14 @@
 
 ---
 
-## 快速开始
+## 快速开始（拿到 API Key，3 分钟跑起来）
 
-### 环境只需 3 样（全程零 API Key、零费用）
-1. **Python 3.10+**（本地服务与 PDF 解析，一键脚本会自动建 `.venv` 装依赖）
-2. **OpenCode CLI**（提供本地免费大模型 `opencode serve`，一键脚本会自动检测安装）
+### 需要准备的 3 样东西
+1. **Python 3.10+**（本地服务与 PDF 解析，下方一键脚本会自动建 `.venv` 装依赖）
+2. **一个 API Key**（推荐使用 **OpenCode Go API Key**，也支持 DeepSeek / Agnes / 硅基流动 / 智谱等；用直连 API 模式**无需安装 OpenCode CLI**）
 3. **浏览器扩展**：Chrome / Edge 安装 **脚本猫（ScriptCat）** 或 **篡改猴（Tampermonkey）**
 
-### 1. 一键安装环境（自动完成 Python 依赖 + OpenCode CLI + 默认配置）
+### 1. 一键安装依赖
 
 **macOS / Linux（终端复制这一行回车即可）**：
 ```bash
@@ -44,13 +44,15 @@ curl -fsSL https://raw.githubusercontent.com/qingcheng66/boss-auto-agent/main/in
 irm https://raw.githubusercontent.com/qingcheng66/boss-auto-agent/main/install.ps1 | iex
 ```
 
+> 💡 **说明**：如果你用 **API Key 直连模式**（如 OpenCode Go Key），**不需要安装 OpenCode CLI**；若安装脚本提示未检测到 OpenCode / npm，可直接忽略。
+>
 > 🌐 **国内网络环境说明**：
 > * `install.sh` 已内置 **清华 PyPI 源** 与 **npm 淘宝镜像（`registry.npmmirror.com`）** 自动兜底；
-> * 若官方源安装 OpenCode 较慢，可直接在终端用国内 npm 镜像安装：
+> * 若需改用 OpenCode CLI 模式且官方源较慢，可手动运行：
 >   ```bash
 >   npm install -g opencode-ai --registry=https://registry.npmmirror.com
 >   ```
-> * **运行时注意**：`opencode` 免费模型服务端位于海外，国内部分网络直连可能不稳定，建议开启稳定代理（本项目已自动让 `127.0.0.1` 本地通信绕过代理，不会与系统代理冲突）。
+> * **运行时注意**：`opencode` 相关服务端位于海外，国内部分网络直连可能不稳定，建议开启稳定代理（本项目已自动让 `127.0.0.1` 本地通信绕过代理，不会与系统代理冲突）。
 
 <details>
 <summary>或手动分步安装（点击展开）</summary>
@@ -61,8 +63,8 @@ cd boss-auto-agent
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp config.example.yaml config.yaml
-# 安装 OpenCode CLI（提供本地免费大模型）
-curl -fsSL https://opencode.ai/install | bash
+# 仅使用 OpenCode CLI（免费模型 / Go CLI）时才需要下面这行：
+# curl -fsSL https://opencode.ai/install | bash
 ```
 </details>
 
@@ -70,10 +72,25 @@ curl -fsSL https://opencode.ai/install | bash
 1. 打开浏览器扩展 **脚本猫 / Tampermonkey** → 新建脚本；
 2. 将 [userscript/boss_ai_panel.user.js](userscript/boss_ai_panel.user.js) 的全部内容粘贴保存。
 
-### 3. 启动使用
+### 3. 启动并填写 API Key（最关键）
 * **macOS**：直接双击根目录的 `启动BOSS助手.command`（或终端运行 `.venv/bin/python main.py serve`）；
-* 打开日常已登录的 Chrome 进入 [BOSS 直聘职位页](https://www.zhipin.com/web/geek/jobs)，工作台自动弹出；
-* 首次建议在 **`👤 肖像`** 页上传 PDF 简历 → 在 **`✍️ 选岗`** 页确认硬门槛与提示词 → 先用「试运行」观察打分，满意后切「正式模式」即可。
+* **Windows**：在项目目录打开终端运行 `.\.venv\Scripts\python.exe main.py serve`；
+* **填写 Key（仅首次，交互引导）**：
+  1. 终端出现驱动方式菜单时，输入 **`5`**（直连大模型 API）并回车；
+  2. 平台列表直接回车选 **`1`（OpenCode Go 直连 API · 推荐）**；
+  3. 粘贴你拿到的 **API Key** 并回车；
+  4. 默认模型直接回车选 **`1`（`hy4-flash`）**（也预置了 `deepseek-v4.1-flash`、`qwen3.8-flash`、`glm-5.3-flash`、`minimax-m3.1-flash`）；
+  5. 程序会自动做一次**连通性测试**，通过后自动将 Key 保存到本地 `config.yaml`（已在 `.gitignore` 中，不会上传 GitHub）。以后每次启动**直接回车选 `[1]`** 沿用即可！
+
+> 📌 **也可以手动改配置文件填 Key**：打开本地 `config.yaml`，在 `llm` 下设置 `mode: api`，并在 `llm.api.api_key` 中填入你的 Key（`base_url` 填 `https://opencode.ai/inference/go/openai/v1`，`model` 填 `hy4-flash`）。
+>
+> 如已安装 OpenCode CLI，也依然可在启动菜单选 **`[2]` OpenCode 免费模型** 或 **`[3]` OpenCode Go CLI 模式**。
+
+### 4. 打开 BOSS 直聘开始使用
+1. 打开日常已登录的 Chrome / Edge 进入 [BOSS 直聘职位页](https://www.zhipin.com/web/geek/jobs)，工作台自动弹出；
+2. 首次建议在 **`👤 肖像`** 页上传 PDF 简历 → 在 **`✍️ 选岗`** 页确认硬门槛、目标城市与提示词；
+3. 面板**右上角下拉框**可随时热切换预置模型（无需重启服务）；
+4. 先用 **「试运行」** 观察 AI 打分，满意后切 **「正式模式」** 即可自动打招呼。
 
 ---
 

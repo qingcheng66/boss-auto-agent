@@ -63,6 +63,19 @@ AGY_MODELS: list[str] = [
 
 # 主流大模型 OpenAI 兼容 API 预设
 API_PRESETS: dict[str, dict[str, Any]] = {
+    "opencode_go": {
+        "name": "OpenCode Go（直连 API · 推荐）",
+        "base_url": "https://opencode.ai/inference/go/openai/v1",
+        "models": [
+            "hy4-flash",
+            "deepseek-v4.1-flash",
+            "qwen3.8-flash",
+            "glm-5.3-flash",
+            "minimax-m3.1-flash",
+        ],
+        "requires_key": True,
+        "hint": "无需装 OpenCode CLI，直接填 Go API Key 即可极速直连（面板可随时切换多模型）",
+    },
     "agnes": {
         "name": "Agnes AI",
         "base_url": "https://apihub.agnes-ai.com/v1",
