@@ -74,7 +74,7 @@ cp config.example.yaml config.yaml
 
 ### 3. 启动并填写 API Key（最关键）
 * **macOS**：直接双击根目录的 `启动BOSS助手.command`（或终端运行 `.venv/bin/python main.py serve`）；
-* **Windows**：在项目目录打开终端运行 `.\.venv\Scripts\python.exe main.py serve`；
+* **Windows**：直接双击根目录的 `启动BOSS助手.bat`（或在项目目录终端运行 `.\.venv\Scripts\python.exe main.py serve`）；
 * **填写 Key（仅首次，交互引导）**：
   1. 终端出现驱动方式菜单时，输入 **`5`**（直连大模型 API）并回车；
   2. 平台列表直接回车选 **`1`（OpenCode Go 直连 API · 推荐）**；
@@ -101,6 +101,7 @@ boss-auto-agent/
 ├── main.py                       # CLI 入口（serve / import / stats / test-ai）
 ├── config.example.yaml           # 配置模板（运行前复制为 config.yaml）
 ├── 启动BOSS助手.command            # macOS 双击即启快捷脚本
+├── 启动BOSS助手.bat                # Windows 双击即启快捷脚本
 ├── requirements.txt              # Python 依赖
 ├── src/
 │   ├── server.py                 # 本地轻量 HTTP API 服务（127.0.0.1:18765）
